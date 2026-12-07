@@ -127,6 +127,50 @@ Para que los documentos salgan con tus datos, crea `peticionario.json` en la car
 > **Antes de radicar**, abre un enlace de SECOP II del anexo y confirma en dos minutos que el valor, las fechas y el proveedor coinciden. Las alertas pueden venir de errores de registro. Afirmar delitos sin pruebas puede constituir injuria o calumnia; por eso los documentos piden información y verificación. Esta orientación no reemplaza la asesoría jurídica.
 
 
+## 🚨 Revisar cientos de contratos sin descargarlos uno por uno
+
+En el dashboard, el recuadro **«Revisión en lote»** hace todo solo, contrato por contrato (empezando por los de mayor riesgo):
+
+1. trae los documentos de SECOP II,
+2. los lee, **incluidos los escaneados** (OCR local y gratuito),
+3. corre las verificaciones automáticas,
+4. hace el **análisis profundo con IA gratuita** (Gemini, Mistral…) y comprueba cada cita contra los documentos,
+5. deja lista la **denuncia anónima** de cada contrato con hallazgos.
+
+Al terminar, **«Descargar denuncias (ZIP)»** te da un PDF por autoridad y contrato, un `indice.csv` con a quién enviar cada uno (correo y asunto) y una guía para enviarlos sin revelar tu identidad. Si la cuota gratuita de IA se agota, el lote sigue con las verificaciones automáticas y la IA se repite después desde cada revisión.
+
+Desde la terminal:
+
+```bash
+# Los 50 contratos de mayor riesgo de Antioquia que aún no tienen revisión, con IA gratis y denuncias en PDF
+python revisar.py --lote 50 --departamento Antioquia --ia --denuncias
+# Toda la base, incluidos los de riesgo medio
+python revisar.py --lote 200 --nivel critico,alto,medio --ia --denuncias --salida denuncias
+```
+
+### Configuración en Windows (una sola vez)
+
+```powershell
+# 1. Librerías de Python (OCR, PDF de denuncias)
+python -m pip install -r backend/requirements.txt
+# 2. Lector de escaneos (Tesseract). El idioma español se descarga solo la primera vez
+winget install --id UB-Mannheim.TesseractOCR
+```
+
+3. **IA gratuita**: crea una clave gratis de Google Gemini en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (no pide tarjeta) y pégala en el dashboard, en **«Revisión en lote → Conectar IA gratuita»**. Queda guardada en el archivo `.env` de tu computador (no se sube a GitHub). Para tener respaldo cuando se agote la cuota diaria, agrega también una clave de [Mistral](https://console.mistral.ai/api-keys) (plan «Experiment», gratis). Groq y [Ollama](https://ollama.com) (modelo local, sin internet) también funcionan.
+
+> Los planes gratuitos cambian sin aviso y algunos usan lo que les envías para entrenar sus modelos: los documentos de SECOP II son públicos, pero no subas datos personales. Las cuotas gratuitas alcanzan para decenas de contratos al día por servicio; con varios servicios conectados Vigía pasa al siguiente cuando uno se agota.
+
+### Denuncia anónima de cada contrato
+
+Al final de cada contrato (en su detalle y en su revisión) aparece **«Denunciar este contrato (anónimo)»**:
+
+- **A quién**: Procuraduría (faltas disciplinarias), Contraloría General o la contraloría territorial (detrimento patrimonial), Fiscalía (si hay hallazgos graves), Personería y Secretaría de Transparencia, con el motivo, correo, web y teléfono de cada una. Las recomendadas se marcan según los hallazgos.
+- **PDF anónimo** por autoridad: hechos con **citas comprobadas** (documento y página), normas, solicitud concreta, documentos a requerir, preguntas para la entidad y enlace al proceso en SECOP II. No incluye ningún dato tuyo.
+- **Correo ya escrito**: botón que abre tu programa de correo con destinatario, asunto y texto; o copiar el texto.
+
+Las quejas anónimas se tramitan cuando traen hechos concretos y pruebas (Ley 24 de 1992, art. 27; Ley 190 de 1995, art. 38; Ley 906 de 2004, art. 69): por eso el PDF lleva las citas. Envíalas desde un correo creado solo para esto, **lee cada PDF antes de enviarlo** y, si una autoridad no tiene correo en la lista, usa el formulario de su sitio web. Los canales están en `backend/destinatarios.json`, que puedes corregir o ampliar (por ejemplo con la contraloría de tu municipio).
+
 ## 🔎 Revisión automática de los documentos del contrato
 
 Leer estudios previos, pliegos, evaluaciones e informes técnicos toma horas. Vigía lo hace por ti: en cualquier contrato (cola de revisión, tabla o caso) pulsa **«Revisión automática de documentos»**, sube los archivos que descargaste de SECOP II (PDF, Word, Excel o un ZIP con todo) o marca **«traerlos de SECOP II automáticamente»**, y recibes la lista de irregularidades con **la cita textual, el documento y la página**, la norma relacionada y la pregunta para hacerle a la entidad.
@@ -148,7 +192,11 @@ Verificaciones automáticas (sin costo, sin internet):
 | Contratista que no coincide | NIT registrado vs. el que aparece en el contrato |
 | Documentos faltantes | Lo que debería existir según la modalidad (estudios previos, CDP, evaluación, informes…) |
 
-**Análisis profundo con IA (opcional).** Claude lee el expediente completo, **incluidos los escaneos**, contrasta los documentos entre sí, confirma o descarta las pistas automáticas y redacta los hallazgos con citas y preguntas. Hay dos formas:
+**Documentos escaneados.** Si un PDF no tiene texto (escaneo o foto), Vigía lo lee con OCR en tu computador (Tesseract, gratis y sin internet) y lo marca «leído con OCR». Ese texto alimenta las verificaciones, la IA y la comprobación de citas. Sin Tesseract instalado, la pantalla indica cómo instalarlo.
+
+**Análisis profundo con IA (opcional).** La IA lee el expediente completo, contrasta los documentos entre sí, confirma o descarta las pistas automáticas y redacta los hallazgos con citas y preguntas. Hay tres formas:
+
+0. **Gratis y automático con Gemini, Mistral, Groq u Ollama** (recomendado): ver «Configuración en Windows» arriba. Es la opción por defecto cuando hay una clave conectada. Si el expediente es muy grande para el modelo, se recortan primero los anexos más largos y se avisa.
 
 1. **Gratis con tu plan de Claude (Pro, Max…), en claude.ai.** Después de la revisión automática, en el recuadro «Gratis con tu plan de Claude»:
    1. **Descargar expediente para Claude**: un archivo `.md` con las instrucciones, los datos del contrato, las pistas y el texto de todos los documentos página por página (más los escaneados, que se descargan aparte).
@@ -175,7 +223,8 @@ Verificaciones automáticas (sin costo, sin internet):
 ```bash
 python revisar.py CO1.PCCNTR.123456 descargas/*.pdf        # un contrato
 python revisar.py --carpeta expedientes                     # una subcarpeta por contrato (nombre = ID)
-python revisar.py CO1.PCCNTR.123456 --secop --ia            # traer de SECOP II y analizar con la API (de pago)
+python revisar.py CO1.PCCNTR.123456 --secop --ia            # traer de SECOP II y analizar con IA (gratis si está conectada)
+python revisar.py --lote 50 --ia --denuncias                # los 50 de mayor riesgo, de punta a punta
 python revisar.py --carpeta expedientes --paquete           # dejar cada expediente listo para claude.ai (gratis con tu plan)
 ```
 
@@ -219,6 +268,14 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_IA_ESFUERZO` | Profundidad del análisis (`low`…`max`) | `high` |
 | `VIGIA_IA_MAX_TOKENS` | Tope de tokens de entrada por revisión | `400000` |
 | `VIGIA_DOCS_DATASET` | Dataset de datos.gov.co con enlaces a documentos de SECOP II | `dmgg-8hin` |
+| `GEMINI_API_KEY` · `MISTRAL_API_KEY` · `GROQ_API_KEY` | Claves de IA gratuita (mejor guardarlas desde el dashboard, que las escribe en `.env`) | — |
+| `VIGIA_IA_GRATIS_ORDEN` | Orden de los servicios gratuitos | `gemini,mistral,groq,ollama` |
+| `VIGIA_GEMINI_MODELO` · `VIGIA_MISTRAL_MODELO` · `VIGIA_OLLAMA_MODELO` | Modelos (separados por coma para tener respaldo) | `gemini-2.5-flash,gemini-2.5-flash-lite` · `mistral-medium-latest,mistral-small-latest` · el primero instalado |
+| `VIGIA_IA_GRATIS` | `0` desactiva la IA gratuita | — |
+| `VIGIA_OCR` | `0` desactiva el OCR | — |
+| `VIGIA_TESSERACT` | Ruta de `tesseract.exe` si no está en el lugar habitual | — |
+| `VIGIA_OCR_MAX_PAGINAS` · `VIGIA_OCR_DPI` | Páginas máximas por documento a leer con OCR · resolución | `150` · `200` |
+| `VIGIA_LOTE_PAUSA` | Segundos entre contratos del lote (para no saturar SECOP II) | `3` |
 
 ### Pruebas
 
@@ -352,13 +409,19 @@ Cambios de calibración frente a la versión anterior (menos falsos positivos): 
 | POST | `/api/casos/paquete` | ZIP con guía, documentos por caso y seguimiento |
 | PUT | `/api/casos/{id}/seguimiento` | Estado, notas, número y fecha de radicado (calcula el vencimiento) |
 | GET | `/api/seguimiento` · `/api/seguimiento.csv` | Conteo por estado, plazos vencidos o por vencer · exportación |
-| POST | `/api/contratos/{id}/revision` | Revisión de documentos: sube `archivos` (multipart); `?secop=true` intenta traerlos de SECOP II; `?ia=true` añade el análisis con IA |
+| POST | `/api/contratos/{id}/revision` | Revisión de documentos: sube `archivos` (multipart); `?secop=true` intenta traerlos de SECOP II; `?ia=true` añade el análisis con IA (`motor`: `auto`, `gratis`, `claude`) |
 | GET | `/api/revisiones/{id}` · `/api/contratos/{id}/revisiones` | Resultado de una revisión · historial del contrato |
 | POST | `/api/revisiones/{id}/ia` | Lanza o repite el análisis con IA sobre los documentos guardados |
 | GET | `/api/revisiones/{id}/informe.docx` | Informe de la revisión en Word |
 | GET | `/api/revisiones/{id}/paquete.md` · `/api/revisiones/{id}/archivos/{n}` | Expediente para analizar en claude.ai · documento escaneado original |
 | POST | `/api/revisiones/{id}/ia-manual` | Guarda la respuesta pegada desde claude.ai (valida el JSON y comprueba las citas) |
-| GET | `/api/ia/estado` | Si la IA está disponible, modelo y precio |
+| GET | `/api/ia/estado` | Qué IA está disponible (gratuita y de pago) y si el OCR está listo |
+| POST | `/api/ia/clave` | Guarda la clave de un servicio de IA gratuito en `.env` (solo desde el mismo computador) |
+| GET | `/api/contratos/{id}/denuncia` | A quién denunciar el contrato, con correo, asunto, texto y preguntas |
+| GET | `/api/contratos/{id}/denuncia.pdf?para=` | PDF anónimo para una autoridad (`procuraduria`, `contraloria`, `contraloria_local`, `fiscalia`, `personeria`, `transparencia`) |
+| POST | `/api/lote` | Revisión en lote de los contratos de mayor riesgo (filtros, `limit`, `nivel`, `solo_nuevos`, `ia`, `motor`, `ids`) |
+| GET | `/api/lote` · POST `/api/lote/detener` | Progreso del lote · detenerlo |
+| GET | `/api/lote/denuncias.zip` | Denuncias anónimas en PDF del último lote (o de `ids`), con índice |
 | GET | `/api/departamentos` | Lista de departamentos |
 | GET | `/api/municipios` | Lista de municipios (filtrable por depto) |
 | GET | `/api/enriquecimiento/status` | Estado de enriquecimiento RUES y procesos |

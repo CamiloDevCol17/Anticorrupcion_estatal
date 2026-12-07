@@ -344,25 +344,84 @@ def tokens_paquete(docs: list[dict[str, Any]]) -> int:
     return 3000 + sum(int(len(_texto_documento(i, d)) / CHARS_POR_TOKEN) for i, d in enumerate(docs, 1) if d.get("paginas") and not d.get("binario"))
 
 
-def paquete_manual(contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]]) -> str:
+# Tipos de documento que más aportan a la revisión: se recortan de últimos.
+_TIPOS_CLAVE = {"estudios_previos", "contrato", "informe_supervision", "modificacion", "justificacion_directa", "idoneidad",
+                "evaluacion", "adjudicacion", "pliego", "cdp", "rp", "garantia", "acta_liquidacion", "acta_inicio",
+                "analisis_sector", "adenda"}
+
+
+def _tokens_texto(s: str) -> int:
+    return int(len(s) / CHARS_POR_TOKEN) + 1
+
+
+def recortar(docs: list[dict[str, Any]], max_tokens: int) -> tuple[list[dict[str, Any]], str | None]:
+    """Si el texto no cabe en max_tokens, recorta los documentos más largos (primero los menos importantes).
+
+    Reparte el espacio de forma justa: los documentos cortos entran completos y los largos (anexos técnicos de
+    cientos de páginas) se cortan al final. Las citas se verifican después contra el texto completo."""
+    presupuesto = max(2000, max_tokens - 6000)  # instrucciones, ficha y pistas
+    tam = [sum(_tokens_texto(p) + 4 for p in d.get("paginas") or []) if d.get("paginas") and not d.get("binario") else 0
+           for d in docs]
+    if sum(tam) <= presupuesto:
+        return docs, None
+    peso = [3.0 if d.get("tipo") in _TIPOS_CLAVE else 1.0 for d in docs]
+    lo, hi = 0.0, float(max(tam) or 1)
+    for _ in range(50):  # nivel L tal que sum(min(tam, peso*L)) = presupuesto
+        mid = (lo + hi) / 2
+        if sum(min(t, w * mid) for t, w in zip(tam, peso)) > presupuesto:
+            hi = mid
+        else:
+            lo = mid
+    salida, recortados = [], []
+    for d, t, w in zip(docs, tam, peso):
+        cupo = int(min(t, w * lo))
+        if t <= cupo or not t:
+            salida.append(d)
+            continue
+        paginas, usado = [], 0
+        for p in d["paginas"]:
+            costo = _tokens_texto(p) + 4
+            if usado + costo > cupo:
+                resto = int((cupo - usado) * CHARS_POR_TOKEN)
+                if resto > 200:
+                    paginas.append(p[:resto])
+                break
+            paginas.append(p)
+            usado += costo
+        total = len(d["paginas"])
+        if not paginas:
+            paginas = [d["paginas"][0][: max(200, int(cupo * CHARS_POR_TOKEN))]]
+        paginas[-1] = paginas[-1].rstrip() + f"\n[… documento recortado: se omitió el resto (de {total} páginas) por el límite de tamaño …]"
+        salida.append({**d, "paginas": paginas})
+        recortados.append(d["nombre"])
+    nota = (f"Por el tamaño del expediente se recortaron {len(recortados)} documento(s) largo(s): "
+            + ", ".join(recortados[:8]) + ("…" if len(recortados) > 8 else "") + ". Analiza lo que tienes.")
+    return salida, nota
+
+
+def paquete_manual(contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]],
+                   para_api: bool = False, nota_recorte: str | None = None) -> str:
     """Archivo de texto con las instrucciones, los datos y los documentos, para subirlo a claude.ai.
 
     El usuario lo adjunta en una conversación con su plan de Claude (Pro, Max…), copia la respuesta y la
-    pega de vuelta en Vigía (ver leer_respuesta). Así el análisis profundo no requiere la API de pago."""
+    pega de vuelta en Vigía (ver leer_respuesta). Así el análisis profundo no requiere la API de pago.
+    Con para_api=True es el mismo texto pero listo para enviarlo a un modelo gratuito (revision_gratis)."""
     escaneados = [d for d in docs if d.get("binario")]
     con_texto = [(i, d) for i, d in enumerate(docs, 1) if d.get("paginas") and not d.get("binario")]
-    partes = [
-        f"# Expediente del contrato {contrato.get('id_contrato')} — revisión para control ciudadano",
-        "",
-        "> Para la persona: sube este archivo a una conversación nueva en https://claude.ai"
-        + (" junto con los documentos escaneados que se listan abajo" if escaneados else "")
-        + " y escribe: «Analiza este expediente siguiendo las instrucciones del archivo». Luego copia la respuesta completa"
-        " y pégala en Vigía.",
-        "",
-        "## Instrucciones para Claude",
-        "",
-        SYSTEM,
-        "",
+    partes = [f"# Expediente del contrato {contrato.get('id_contrato')} — revisión para control ciudadano", ""]
+    if not para_api:
+        partes += [
+            "> Para la persona: sube este archivo a una conversación nueva en https://claude.ai"
+            + (" junto con los documentos escaneados que se listan abajo" if escaneados else "")
+            + " y escribe: «Analiza este expediente siguiendo las instrucciones del archivo». Luego copia la respuesta completa"
+            " y pégala en Vigía.",
+            "",
+            "## Instrucciones para Claude",
+            "",
+            SYSTEM,
+            "",
+        ]
+    partes += [
         "## Formato obligatorio de tu respuesta",
         "",
         "Lee todo antes de responder. Responde ÚNICAMENTE con un bloque de código JSON (```json … ```), sin texto antes ni"
@@ -390,11 +449,18 @@ def paquete_manual(contrato: dict[str, Any], docs: list[dict[str, Any]], pistas:
         "```",
         "",
     ]
-    if escaneados:
+    if escaneados and not para_api:
         partes += ["## Documentos escaneados (vienen adjuntos aparte en esta misma conversación)", "",
                    "Léelos también: no tienen texto digital y por eso no están copiados abajo.", ""]
         partes += [f"- {d['nombre']}" for d in escaneados]
         partes.append("")
+    elif escaneados:
+        partes += ["## Documentos escaneados que no se pudieron leer", "",
+                   "Existen en el expediente pero no tienen texto: no los cites; si son clave, pídelos en documentos_faltantes.", ""]
+        partes += [f"- {d['nombre']}" for d in escaneados]
+        partes.append("")
+    if nota_recorte:
+        partes += [f"> Nota: {nota_recorte}", ""]
     partes += [f"## Texto de los documentos del expediente ({len(con_texto)})", ""]
     partes += [_texto_documento(i, d) + "\n" for i, d in con_texto]
     partes += ["## Fin del expediente", "", "Recuerda: responde solo con el bloque JSON descrito en «Formato obligatorio de tu respuesta»."]

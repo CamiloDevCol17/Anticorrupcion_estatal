@@ -5,7 +5,7 @@
 // detalle de hallazgos, importación de archivos y sincronización con progreso.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "5"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "7"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -642,25 +642,41 @@ function manualHtml(rev) {
     </div>`;
 }
 
-function iaHtml(rev) {
-  const e = rev.ia_estado;
+// Otras formas de hacer el análisis profundo (plan de Claude en claude.ai o API de pago), plegadas.
+function otrasIAHtml(rev) {
   const apiOk = state.iaEstado && state.iaEstado.disponible;
-  if (e === "no_solicitada") {
-    return `<div class="ia-box"><p class="ruta__detalle">¿Quieres una lectura más profunda? Claude lee todo el expediente (incluidos escaneos), contrasta los documentos entre sí y confirma o descarta estas pistas.</p>
+  return `<details class="ia-otras"><summary class="caso__meta">Otras opciones: con tu plan de Claude (claude.ai) o con la API de pago</summary>
       ${manualHtml(rev)}
       ${
         apiOk
-          ? `<p class="ruta__detalle">O, de forma automática con la API de Anthropic (de pago): <button class="btn btn--small" data-ia-run="${rev.id}">Analizar con la API</button></p>`
-          : `<p class="caso__meta">Opción automática con la API de Anthropic (de pago, aparte de tu plan): ${escapeHtml((state.iaEstado && state.iaEstado.motivo) || "no activada")}</p>`
-      }</div>`;
+          ? `<p class="ruta__detalle">Automático con la API de Anthropic (de pago): <button class="btn btn--small" data-ia-run="${rev.id}" data-ia-motor="claude">Analizar con la API</button></p>`
+          : `<p class="caso__meta">API de Anthropic (de pago, aparte de tu plan): ${escapeHtml((state.iaEstado && state.iaEstado.motivo) || "no activada")}</p>`
+      }</details>`;
+}
+
+function gratisOk() {
+  return !!(state.iaEstado && state.iaEstado.gratis && state.iaEstado.gratis.disponible);
+}
+
+function iaHtml(rev) {
+  const e = rev.ia_estado;
+  const gratis = state.iaEstado && state.iaEstado.gratis;
+  const botonGratis = gratisOk()
+    ? `<button class="btn btn--small btn--primary" data-ia-run="${rev.id}" data-ia-motor="gratis">Analizar gratis con IA (${escapeHtml(gratis.activo || "")})</button>`
+    : "";
+  const conectar = gratisOk()
+    ? ""
+    : `<div class="ia-conectar"><p><strong>Análisis automático y gratis:</strong> conecta una IA gratuita una sola vez y Vigía analizará cada expediente sin que tengas que descargar ni pegar nada.</p>${iaConfigHtml(state.iaEstado, true)}</div>`;
+  if (e === "no_solicitada") {
+    return `<div class="ia-box"><p class="ruta__detalle">¿Quieres una lectura más profunda? La IA lee todo el expediente, contrasta los documentos entre sí, confirma o descarta estas pistas y Vigía comprueba cada cita.</p>
+      ${botonGratis}${conectar}${otrasIAHtml(rev)}</div>`;
   }
   if (e === "procesando") {
-    return `<div class="ia-box"><p><span class="spinner"></span> La IA está leyendo los documentos… puede tardar unos minutos. Puedes cerrar esta ventana: el resultado queda guardado.</p></div>`;
+    return `<div class="ia-box"><p><span class="spinner"></span> ${escapeHtml(rev.ia_progreso || "La IA está leyendo los documentos…")} Puede tardar unos minutos. Puedes cerrar esta ventana: el resultado queda guardado.</p></div>`;
   }
   if (e === "no_disponible" || e === "error") {
-    return `<div class="ia-box ia-box--error"><p>${e === "error" ? "El análisis con la API falló" : "El análisis con la API no está activado"}: ${escapeHtml(rev.ia_error || "")}</p>
-      ${e === "error" && apiOk ? `<button class="btn btn--small" data-ia-run="${rev.id}">Reintentar</button>` : ""}</div>
-      ${manualHtml(rev)}`;
+    return `<div class="ia-box ia-box--error"><p>${e === "error" ? "El análisis con IA falló" : "El análisis con IA no está activado"}: ${escapeHtml(rev.ia_error || "")}</p>
+      ${botonGratis ? botonGratis.replace("Analizar gratis", "Reintentar gratis") : ""}</div>${conectar}${otrasIAHtml(rev)}`;
   }
   const ia = rev.ia || {};
   const cv = ia.citas_verificadas || {};
@@ -696,7 +712,13 @@ function iaHtml(rev) {
           ? `<p class="ruta__detalle"><strong>Preguntas para la petición:</strong></p><ul class="ruta__detalle">${ia.preguntas_peticion.map((q) => `<li>${escapeHtml(q)}</li>`).join("")}</ul>`
           : ""
       }
-      <details><summary class="caso__meta">Reemplazar por otro análisis hecho en claude.ai</summary>${manualHtml(rev)}</details>
+      ${
+        ia._uso && ia._uso.recorte
+          ? `<p class="caso__meta">${escapeHtml(ia._uso.recorte)}</p>`
+          : ""
+      }
+      <details><summary class="caso__meta">Repetir o reemplazar el análisis</summary>
+        ${botonGratis ? `<p>${botonGratis.replace("Analizar gratis", "Repetir gratis")}</p>` : ""}${manualHtml(rev)}</details>
     </div>`;
 }
 
@@ -723,7 +745,8 @@ function revisionHtml(rev) {
         )
         .join("")}
       </tbody></table>
-    </details>`;
+    </details>
+    <div data-denuncia="${escapeHtml(rev.id_contrato)}" data-denuncia-rev="${rev.id}-${escapeHtml(rev.ia_estado || "")}"></div>`;
 }
 
 async function openRevision(idContrato, caseId) {
@@ -763,10 +786,17 @@ async function openRevision(idContrato, caseId) {
       </label>
       <label class="rev-check"><input type="checkbox" id="rev-secop" ${c.urlproceso || c.proceso_de_compra ? "" : "disabled"} /> Intentar traerlos de SECOP II automáticamente (experimental: SECOP puede pedir captcha; si falla, súbelos tú).</label>
       ${
-        ia.disponible
-          ? `<label class="rev-check"><input type="checkbox" id="rev-ia" /> 2. Además, análisis profundo con la API de Anthropic (de pago). ${precio}</label>`
-          : `<p class="ruta__detalle"><input type="checkbox" id="rev-ia" hidden disabled />2. Después de la revisión automática podrás hacer el análisis profundo <strong>gratis con tu plan de Claude</strong> en claude.ai: te aparecen los pasos abajo.</p>`
+        ia.gratis && ia.gratis.disponible
+          ? `<label class="rev-check"><input type="checkbox" id="rev-ia" checked /> 2. Además, análisis profundo <strong>gratis</strong> con IA (${escapeHtml(ia.gratis.activo || "")}), automático.</label>`
+          : ia.disponible
+            ? `<label class="rev-check"><input type="checkbox" id="rev-ia" /> 2. Además, análisis profundo con la API de Anthropic (de pago). ${precio}</label>`
+            : `<p class="ruta__detalle"><input type="checkbox" id="rev-ia" hidden disabled />2. Después de la revisión automática podrás hacer el análisis profundo con IA: conecta una IA gratuita (abajo) o usa tu plan de Claude.</p>`
       }
+      <p class="caso__meta">${
+        ia.ocr && ia.ocr.disponible
+          ? "✓ Los documentos escaneados se leen automáticamente con OCR."
+          : `Documentos escaneados: ${escapeHtml((ia.ocr && ia.ocr.motivo) || "el lector OCR no está disponible")}`
+      }</p>
       <button class="btn btn--primary" type="submit">Revisar documentos</button>
       <span class="caso__meta" id="rev-msg"></span>
     </form>
@@ -790,7 +820,7 @@ async function enviarRevision(form) {
   Array.from(files).forEach((f) => fd.append("archivos", f, f.name));
   const btn = form.querySelector("button[type=submit]");
   btn.disabled = true;
-  msg.innerHTML = `<span class="spinner"></span> ${secop ? "Buscando documentos en SECOP II y leyendo…" : "Leyendo los documentos…"}`;
+  msg.innerHTML = `<span class="spinner"></span> ${secop ? "Buscando documentos en SECOP II y leyendo…" : "Leyendo los documentos…"} (los escaneos tardan un poco más: se leen con OCR)`;
   try {
     const res = await fetch(`${API_BASE}/api/contratos/${encodeURIComponent(id)}/revision${buildQuery({ secop: secop || "", ia: ia || "" })}`, {
       method: "POST",
@@ -798,7 +828,11 @@ async function enviarRevision(form) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `Error ${res.status}`);
-    msg.textContent = data.ia_estimacion ? `Listo. Análisis con IA en curso (costo estimado ≈ US$${data.ia_estimacion.costo_aprox_usd}).` : "Listo.";
+    msg.textContent = data.ia_estimacion
+      ? `Listo. Análisis con IA en curso (costo estimado ≈ US$${data.ia_estimacion.costo_aprox_usd}).`
+      : data.ia_motor === "gratis"
+        ? "Listo. Análisis con IA gratuita en curso: el resultado aparece abajo."
+        : "Listo.";
     document.getElementById("rev-result").innerHTML = revisionHtml(data);
     if (data.ia_estado === "procesando") pollRevision(data.id);
   } catch (err) {
@@ -811,7 +845,7 @@ async function enviarRevision(form) {
 async function lanzarIA(rid, btn) {
   btn.disabled = true;
   try {
-    const rev = await apiSend("POST", `/api/revisiones/${rid}/ia`);
+    const rev = await apiSend("POST", `/api/revisiones/${rid}/ia${buildQuery({ motor: btn.dataset.iaMotor || "auto" })}`);
     const panel = document.querySelector(`[data-ia-panel="${rid}"]`);
     if (panel) panel.innerHTML = iaHtml(rev);
     pollRevision(rid);
@@ -829,10 +863,13 @@ function pollRevision(rid) {
     try {
       const rev = await apiGet(`/api/revisiones/${rid}`);
       if (rev.ia_estado === "procesando") {
+        panel.innerHTML = iaHtml(rev);
         state.pollTimer = setTimeout(tick, 4000);
         return;
       }
       panel.innerHTML = iaHtml(rev);
+      // La denuncia usa el análisis recién terminado
+      document.querySelectorAll(`[data-denuncia="${CSS.escape(rev.id_contrato)}"]`).forEach((el) => cargarDenuncia(el));
     } catch (err) {
       state.pollTimer = setTimeout(tick, 8000);
     }
@@ -1099,7 +1136,8 @@ async function openAlerts(id) {
               .join("")
           : `<p class="modal__ctx">Este contrato no tiene alertas.</p>`
       }
-      <p class="modal__ctx">Las alertas son patrones estadísticos que ameritan verificación humana; no constituyen una acusación.</p>`;
+      <p class="modal__ctx">Las alertas son patrones estadísticos que ameritan verificación humana; no constituyen una acusación.</p>
+      <div data-denuncia="${escapeHtml(id)}"></div>`;
   } catch (err) {
     body.innerHTML = `<p class="modal__ctx">No se pudo cargar: ${escapeHtml(err.message)}</p>`;
   }
@@ -1304,6 +1342,19 @@ function wireEvents() {
       openRevision(rev.dataset.revisar, rev.dataset.revisarCaso || null);
       return;
     }
+    const copiar = e.target.closest("[data-copiar]");
+    if (copiar) {
+      copiarTexto(copiar);
+      return;
+    }
+    if (e.target.id === "lote-iniciar") {
+      iniciarLote(e.target);
+      return;
+    }
+    if (e.target.id === "lote-detener") {
+      apiSend("POST", "/api/lote/detener").then(pollLote);
+      return;
+    }
     const iaBtn = e.target.closest("[data-ia-run]");
     if (iaBtn) {
       lanzarIA(iaBtn.dataset.iaRun, iaBtn);
@@ -1366,6 +1417,9 @@ function wireEvents() {
     } else if (e.target.matches("[data-ia-manual]")) {
       e.preventDefault();
       guardarIAManual(e.target);
+    } else if (e.target.matches("[data-clave-form]")) {
+      e.preventDefault();
+      guardarClave(e.target);
     }
   });
   ["dragover", "drop"].forEach((ev) =>
@@ -1390,13 +1444,255 @@ function wireEvents() {
   });
 }
 
+
+// ---------------------------------------------------------------------
+// IA gratuita y lector de escaneos (OCR): estado y configuración
+// ---------------------------------------------------------------------
+
+function iaConfigHtml(ia, compacto) {
+  if (!ia || !ia.gratis) return `<p class="caso__meta">Consultando la IA disponible…</p>`;
+  const provs = ia.gratis.proveedores || [];
+  const activos = provs.filter((p) => p.activo);
+  const ocr = ia.ocr || {};
+  const filas = provs
+    .filter((p) => !compacto || !p.activo)
+    .filter((p) => !compacto || p.id === "gemini" || p.id === "mistral")
+    .map((p) => {
+      const form =
+        p.variable && ia.puede_guardar_claves
+          ? `<form class="clave-form" data-clave-form="${escapeHtml(p.id)}">
+               <input name="clave" type="password" autocomplete="off" placeholder="Pega aquí tu clave de ${escapeHtml(p.nombre)}" required />
+               <button class="btn btn--small btn--primary" type="submit">Guardar</button>
+               <span class="caso__meta" data-clave-msg></span>
+             </form>`
+          : p.variable
+            ? `<p class="caso__meta">Define la variable ${escapeHtml(p.variable)} en el archivo .env del proyecto y reinicia Vigía.</p>`
+            : "";
+      return `<div class="prov ${p.activo ? "prov--ok" : ""}">
+          <div><strong>${escapeHtml(p.nombre)}</strong> ${p.activo ? `<span class="cita__ok">✓ conectado${p.modelo ? ` (${escapeHtml(p.modelo)})` : ""}</span>` : ""}</div>
+          ${p.activo ? "" : `<p class="ruta__detalle">${escapeHtml(p.pasos)} <a href="${escapeHtml(p.obtener)}" target="_blank" rel="noopener">${p.variable ? "Obtener clave gratis →" : "Descargar →"}</a></p>${form}`}
+        </div>`;
+    })
+    .join("");
+  return `
+    ${compacto ? "" : `<p class="ruta__detalle">${activos.length ? `IA gratuita lista: <strong>${escapeHtml(activos.map((p) => p.nombre).join(", "))}</strong>. Si una agota su cuota del día, Vigía pasa a la siguiente.` : "<strong>Conecta al menos una IA gratuita</strong> (recomendado: Google Gemini; añade Mistral como respaldo). Solo se hace una vez."}</p>`}
+    ${filas}
+    ${compacto ? "" : `<p class="caso__meta">${ocr.disponible ? `✓ Lector de escaneos (OCR) listo: ${escapeHtml(ocr.motor || "")}.` : `Lector de escaneos (OCR): ${escapeHtml(ocr.motivo || "no disponible")}`}</p>`}
+    <p class="caso__meta">Las claves se guardan solo en el archivo .env de tu computador. Los planes gratuitos pueden usar lo enviado para entrenar sus modelos: los documentos de SECOP II son públicos, pero no subas datos personales.</p>`;
+}
+
+async function loadIAEstado() {
+  try {
+    state.iaEstado = await apiGet("/api/ia/estado");
+  } catch (err) {
+    state.iaEstado = state.iaEstado || null;
+  }
+  const box = document.getElementById("ia-config");
+  if (box) box.innerHTML = iaConfigHtml(state.iaEstado, false);
+  return state.iaEstado;
+}
+
+async function guardarClave(form) {
+  const msg = form.querySelector("[data-clave-msg]");
+  const btn = form.querySelector("button");
+  btn.disabled = true;
+  msg.textContent = "Guardando…";
+  try {
+    await apiSend("POST", "/api/ia/clave", { proveedor: form.dataset.claveForm, clave: form.elements.clave.value.trim() });
+    form.elements.clave.value = "";
+    await loadIAEstado();
+    // Refrescar los paneles de IA abiertos con el nuevo estado
+    document.querySelectorAll("[data-ia-panel]").forEach(async (panel) => {
+      try {
+        panel.innerHTML = iaHtml(await apiGet(`/api/revisiones/${panel.dataset.iaPanel}`));
+      } catch (e) {
+        /* sin cambios */
+      }
+    });
+    msg.textContent = "Guardada.";
+  } catch (err) {
+    msg.textContent = err.message;
+    btn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------------
+// Denuncia anónima: al final de cada contrato
+// ---------------------------------------------------------------------
+
+function denunciaHtml(d) {
+  const id = d.id_contrato;
+  if (!d.hallazgos.length) {
+    return `<section class="denuncia"><h4>Denunciar este contrato (anónimo)</h4>
+      <p class="ruta__detalle">Todavía no hay hallazgos para denunciar. Haz la <button class="link-btn" data-revisar="${escapeHtml(id)}">revisión de documentos</button> para que Vigía los busque.</p></section>`;
+  }
+  const n = d.hallazgos.length;
+  const dests = d.destinatarios
+    .map((x, i) => {
+      const correos = (x.correos || []).length
+        ? `<p class="ruta__detalle">Correo: ${x.correos.map((c) => `<code>${escapeHtml(c)}</code>`).join(" · ")}</p>`
+        : `<p class="caso__meta">Sin correo verificado: envíala por el formulario de su sitio web.</p>`;
+      return `<div class="dest ${x.recomendado ? "dest--rec" : ""}">
+        <div class="dest__head"><strong>${escapeHtml(x.nombre)}</strong>${x.recomendado ? ` <span class="dest__tag">Recomendado</span>` : ""}</div>
+        <p class="ruta__detalle">${escapeHtml(x.motivo)}</p>
+        ${correos}
+        <div class="dest__acciones">
+          <a class="btn btn--small btn--primary" href="${API_BASE}/api/contratos/${encodeURIComponent(id)}/denuncia.pdf?para=${encodeURIComponent(x.clave)}" download>1. Descargar PDF</a>
+          ${x.correo.mailto ? `<a class="btn btn--small" href="${escapeHtml(x.correo.mailto)}">2. Abrir el correo ya escrito</a>` : ""}
+          <button class="btn btn--small btn--ghost" type="button" data-copiar="den-${escapeHtml(id)}-${i}">Copiar asunto y texto</button>
+          ${x.web ? `<a class="link-out" href="${escapeHtml(x.web)}" target="_blank" rel="noopener">Sitio oficial →</a>` : ""}
+        </div>
+        <textarea hidden id="den-${escapeHtml(id)}-${i}">${escapeHtml(`Asunto: ${x.correo.asunto}\n\n${x.correo.cuerpo}`)}</textarea>
+        <p class="caso__meta">${escapeHtml(x.anonimo || "")}${x.telefonos ? ` · Tel.: ${escapeHtml(x.telefonos)}` : ""}</p>
+      </div>`;
+    })
+    .join("");
+  const preguntas = (d.preguntas || []).length
+    ? `<details><summary class="caso__meta">Preguntas para pedirle a la entidad (${d.preguntas.length})</summary>
+        <ol class="ruta__detalle">${d.preguntas.map((q) => `<li>${escapeHtml(q)}</li>`).join("")}</ol>
+        <button class="btn btn--small btn--ghost" type="button" data-copiar="den-preg-${escapeHtml(id)}">Copiar preguntas</button>
+        <textarea hidden id="den-preg-${escapeHtml(id)}">${escapeHtml(d.preguntas.map((q, i) => `${i + 1}. ${q}`).join("\n"))}</textarea></details>`
+    : "";
+  return `<section class="denuncia">
+    <h4>Denunciar este contrato (anónimo)</h4>
+    <p class="ruta__detalle">Vigía ya llenó la denuncia con ${n} hecho${n === 1 ? "" : "s"}${d.con_ia ? " y sus citas comprobadas en los documentos" : ""}. El PDF <strong>no lleva tu nombre ni tus datos</strong>.
+      Para no revelar tu identidad, envíala desde un correo creado solo para esto (por ejemplo Proton Mail o Tuta) y no agregues datos personales. Lee el PDF antes de enviarlo.</p>
+    ${dests}
+    ${preguntas}
+  </section>`;
+}
+
+async function cargarDenuncia(el) {
+  const id = el.dataset.denuncia;
+  el.innerHTML = `<p class="caso__meta">Preparando la denuncia…</p>`;
+  try {
+    el.innerHTML = denunciaHtml(await apiGet(`/api/contratos/${encodeURIComponent(id)}/denuncia`));
+  } catch (err) {
+    el.innerHTML = `<p class="caso__meta">No se pudo preparar la denuncia: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+// Cualquier bloque [data-denuncia] que aparezca en pantalla se llena solo (y se recarga si cambia la revisión).
+function vigilarDenuncias() {
+  const hidratar = () =>
+    document.querySelectorAll("[data-denuncia]").forEach((el) => {
+      const firma = el.dataset.denunciaRev || "1";
+      if (el.dataset.cargado === firma) return;
+      el.dataset.cargado = firma;
+      cargarDenuncia(el);
+    });
+  new MutationObserver(hidratar).observe(document.body, { childList: true, subtree: true });
+}
+
+async function copiarTexto(btn) {
+  const src = document.getElementById(btn.dataset.copiar);
+  if (!src) return;
+  const texto = src.value;
+  try {
+    await navigator.clipboard.writeText(texto);
+  } catch (err) {
+    src.hidden = false;
+    src.select();
+    document.execCommand("copy");
+    src.hidden = true;
+  }
+  const antes = btn.textContent;
+  btn.textContent = "Copiado ✓";
+  setTimeout(() => (btn.textContent = antes), 1800);
+}
+
+// ---------------------------------------------------------------------
+// Revisión en lote
+// ---------------------------------------------------------------------
+
+const LOTE_IA = {
+  listo: "IA ✓",
+  error: "IA falló",
+  no_solicitada: "sin IA",
+  sin_documentos: "sin documentos",
+  error_revision: "error",
+};
+
+function loteHtml(e) {
+  if (!e || e.estado === "inactivo") {
+    return `<p class="caso__meta">Aún no has lanzado un lote.</p>`;
+  }
+  const corriendo = e.estado === "corriendo";
+  const items = e.items || [];
+  const conHallazgos = items.filter((i) => i.rid && i.hallazgos > 0).length;
+  const filas = items
+    .slice()
+    .reverse()
+    .map(
+      (i) => `<tr>
+        <td>${i.nivel ? `<span class="nivel nivel--${escapeHtml(i.nivel)}">${escapeHtml(NIVEL_LABEL[i.nivel] || i.nivel)}</span>` : "—"}</td>
+        <td><button class="link-btn" data-alerts="${escapeHtml(i.id_contrato)}">${escapeHtml(i.id_contrato)}</button><br><small>${escapeHtml(truncate(i.entidad || "", 40))}</small></td>
+        <td class="num">${fmtCOP(i.valor)}</td>
+        <td class="num">${i.rid ? i.hallazgos : "—"}</td>
+        <td>${i.rid ? `${i.documentos} doc.${i.ocr ? ` (${i.ocr} con OCR)` : ""}` : ""} <span class="caso__meta">${escapeHtml(LOTE_IA[i.ia_estado] || i.ia_estado || "")}</span>
+          ${i.nota ? `<br><small class="caso__meta">${escapeHtml(truncate(i.nota, 140))}</small>` : ""}</td>
+        <td>${i.rid ? `<button class="btn btn--small btn--ghost" data-revisar="${escapeHtml(i.id_contrato)}">Ver y denunciar</button>` : ""}</td>
+      </tr>`
+    )
+    .join("");
+  return `
+    <p class="ruta__detalle">${
+      corriendo
+        ? `<span class="spinner"></span> Revisando ${e.hechos + 1} de ${e.total}: ${escapeHtml(e.actual || "")} ${e.progreso ? `— ${escapeHtml(e.progreso)}` : ""}`
+        : `Lote ${e.estado === "detenido" ? "detenido" : "terminado"}: ${e.hechos} de ${e.total} contratos revisados.`
+    } ${conHallazgos ? `<strong>${conHallazgos}</strong> con hallazgos para denunciar.` : ""}</p>
+    ${e.ia_pausada ? `<p class="cita__warn">La IA gratuita se pausó en este lote (cuota agotada); el resto se revisó solo con las verificaciones automáticas.</p>` : ""}
+    <div class="lote__acciones">
+      ${corriendo ? `<button class="btn btn--small" type="button" id="lote-detener">Detener</button>` : ""}
+      ${conHallazgos ? `<a class="btn btn--small btn--primary" href="${API_BASE}/api/lote/denuncias.zip" download>Descargar todas las denuncias anónimas (.zip)</a>` : ""}
+    </div>
+    ${items.length ? `<div class="table-wrap"><table class="compact"><thead><tr><th>Nivel</th><th>Contrato</th><th class="num">Valor</th><th class="num">Hallazgos</th><th>Lectura</th><th></th></tr></thead><tbody>${filas}</tbody></table></div>` : ""}
+    ${(e.registro || []).length ? `<details><summary class="caso__meta">Registro</summary>${e.registro.map((r) => `<p class="caso__meta">${escapeHtml(r)}</p>`).join("")}</details>` : ""}`;
+}
+
+async function pollLote() {
+  clearTimeout(state.loteTimer);
+  try {
+    const e = await apiGet("/api/lote");
+    document.getElementById("lote-estado").innerHTML = loteHtml(e);
+    if (e.estado === "corriendo") state.loteTimer = setTimeout(pollLote, 4000);
+  } catch (err) {
+    state.loteTimer = setTimeout(pollLote, 10000);
+  }
+}
+
+async function iniciarLote(btn) {
+  const msg = document.getElementById("lote-msg");
+  btn.disabled = true;
+  msg.textContent = "";
+  const params = {
+    ...baseFilterParams(),
+    limit: document.getElementById("lote-n").value || 20,
+    nivel: document.getElementById("lote-nivel").value,
+    ia: document.getElementById("lote-ia").checked,
+    solo_nuevos: document.getElementById("lote-nuevos").checked,
+  };
+  try {
+    const e = await apiSend("POST", `/api/lote${buildQuery(params)}`);
+    document.getElementById("lote-estado").innerHTML = loteHtml(e);
+    pollLote();
+  } catch (err) {
+    msg.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 // ---------------------------------------------------------------------
 // Arranque
 // ---------------------------------------------------------------------
 
 async function init() {
   wireEvents();
+  vigilarDenuncias();
   await checkHealth();
+  loadIAEstado();
+  pollLote();
   await Promise.allSettled([loadRules(), loadFilterOptions()]);
   readFilters();
   await refreshAll();

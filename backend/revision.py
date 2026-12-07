@@ -159,6 +159,44 @@ def _sniff_ext(nombre: str, data: bytes) -> str:
     return ext
 
 
+def _ocr_listo() -> bool:
+    try:
+        import ocr
+    except ImportError:  # pragma: no cover
+        return False
+    return ocr.disponible()
+
+
+def _ocr_pdf(doc: dict[str, Any], data: bytes) -> None:
+    """Escaneo: si hay OCR (Tesseract), se lee el texto de las imágenes de cada página."""
+    if not _ocr_listo():
+        doc["nota"] += " Instala el lector de escaneos (OCR) para leerlo automáticamente."
+        return
+    import ocr
+
+    try:
+        paginas, total = ocr.pdf(data)
+    except Exception as exc:  # noqa: BLE001
+        doc["nota"] += f" El OCR no pudo leerlo ({exc})."
+        return
+    if not ocr.util(paginas):
+        doc["nota"] = "PDF escaneado: el OCR no encontró texto legible (¿foto borrosa o página en blanco?)."
+        return
+    doc.update(paginas=paginas, legible=True, ocr=True, binario=None,
+               nota="Escaneado: texto leído con OCR (puede tener errores de lectura)."
+                    + (f" Se leyeron {len(paginas)} de {total} páginas." if total > len(paginas) else ""))
+
+
+def _ocr_imagen(doc: dict[str, Any], data: bytes) -> None:
+    if not _ocr_listo():
+        return
+    import ocr
+
+    texto = ocr.imagen(data)
+    if ocr.util([texto]):
+        doc.update(paginas=[texto], ocr=True, binario=None, nota="Imagen: texto leído con OCR (puede tener errores de lectura).")
+
+
 def extract(nombre: str, data: bytes, _depth: int = 0) -> list[dict[str, Any]]:
     """Devuelve uno o varios documentos (un .zip se expande) con su texto por página."""
     nombre = (nombre or "documento").replace("\\", "/").rsplit("/", 1)[-1]
@@ -193,6 +231,7 @@ def extract(nombre: str, data: bytes, _depth: int = 0) -> list[dict[str, Any]]:
             if not doc["legible"]:
                 doc["nota"] = "PDF escaneado (imagen): no tiene texto que leer automáticamente. El análisis con IA sí puede leerlo."
                 doc["binario"] = data
+                _ocr_pdf(doc, data)
         elif ext == ".docx":
             doc["paginas"] = [_docx_text(data)]
         elif ext == ".xlsx":
@@ -206,6 +245,7 @@ def extract(nombre: str, data: bytes, _depth: int = 0) -> list[dict[str, Any]]:
             doc["media_type"] = IMAGE_TYPES[ext]
             doc["binario"] = data
             doc["nota"] = "Imagen: no se lee automáticamente. El análisis con IA sí puede leerla."
+            _ocr_imagen(doc, data)
         elif ext == ".doc":
             doc["nota"] = "Formato .doc antiguo: ábrelo en Word y guárdalo como .docx o PDF."
         else:
@@ -743,7 +783,7 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
 def resumen_documento(d: dict[str, Any]) -> dict[str, Any]:
     return {"nombre": d["nombre"], "tipo": d.get("tipo"), "tipo_nombre": d.get("tipo_nombre"), "paginas": len(d.get("paginas") or []),
             "caracteres": sum(len(p) for p in d.get("paginas") or []), "legible": bool(d.get("legible")), "nota": d.get("nota"),
-            "bytes": d.get("bytes"), "adjuntar": bool(d.get("binario"))}
+            "bytes": d.get("bytes"), "adjuntar": bool(d.get("binario")), "ocr": bool(d.get("ocr"))}
 
 
 def _shingles(s: str, k: int = 5) -> set[int]:

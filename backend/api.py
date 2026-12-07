@@ -42,7 +42,11 @@ BACKEND_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BACKEND_DIR))
 sys.path.insert(0, str(BACKEND_DIR.parent))
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile  # noqa: E402
+import config_local  # noqa: E402
+
+config_local.cargar()  # claves guardadas en .env (antes de leer la configuración)
+
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, Response  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -51,10 +55,14 @@ from pydantic import BaseModel  # noqa: E402
 
 import casos  # noqa: E402
 import db  # noqa: E402
+import denuncia  # noqa: E402
 import docgen  # noqa: E402
 import importer  # noqa: E402
+import lote as lote_mod  # noqa: E402
 import reports  # noqa: E402
 import revision  # noqa: E402
+import ocr  # noqa: E402
+import revision_gratis  # noqa: E402
 import revision_ia  # noqa: E402
 import secop_docs  # noqa: E402
 import seguimiento  # noqa: E402
@@ -779,7 +787,9 @@ def export_seguimiento() -> Response:
 # ---------------------------------------------------------------------------
 
 _IA_EN_CURSO: set[int] = set()
+_IA_PROGRESO: dict[int, str] = {}
 _IA_LOCK = threading.Lock()
+MOTORES = ("auto", "gratis", "claude")
 
 
 def _contrato(conn: sqlite3.Connection, id_contrato: str) -> dict[str, Any]:
@@ -791,15 +801,47 @@ def _contrato(conn: sqlite3.Connection, id_contrato: str) -> dict[str, Any]:
     return c
 
 
-def _lanzar_ia(rid: int, contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]]) -> None:
+def _elegir_motor(pedido: str = "auto") -> tuple[str | None, str | None]:
+    """Qué IA usar: primero la gratuita; la API de pago de Claude solo si se pide o si es la única. (motor, motivo si ninguna)."""
+    if pedido not in MOTORES:
+        raise HTTPException(status_code=400, detail=f"Motor no válido. Opciones: {', '.join(MOTORES)}")
+    gratis, claude = revision_gratis.estado(), revision_ia.estado()
+    if pedido == "gratis":
+        return ("gratis", None) if gratis["disponible"] else (None, gratis["motivo"])
+    if pedido == "claude":
+        return ("claude", None) if claude["disponible"] else (None, claude["motivo"])
+    if gratis["disponible"]:
+        return "gratis", None
+    if claude["disponible"]:
+        return "claude", None
+    return None, gratis["motivo"]
+
+
+def analizar_con_ia(motor: str, contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]],
+                    avisar: Callable[[str], None] | None = None) -> dict[str, Any]:
+    if motor == "gratis":
+        data = revision_gratis.revisar(contrato, docs, pistas, avisar=avisar)
+    else:
+        data = revision_ia.revisar(contrato, docs, pistas)
+    return revision_ia.verificar_citas(data, docs)
+
+
+lote = lote_mod.Lote(get_db, analizar_con_ia)
+
+
+def _lanzar_ia(rid: int, contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]],
+               motor: str = "claude") -> None:
     with _IA_LOCK:
         if rid in _IA_EN_CURSO:
             return
         _IA_EN_CURSO.add(rid)
 
+    def avisar(msg: str) -> None:
+        _IA_PROGRESO[rid] = msg
+
     def run() -> None:
         try:
-            data = revision_ia.verificar_citas(revision_ia.revisar(contrato, docs, pistas), docs)
+            data = analizar_con_ia(motor, contrato, docs, pistas, avisar)
             uso = data.get("_uso", {})
             with get_db() as conn:
                 revision.actualizar_ia(conn, rid, "listo", data, None, uso.get("modelo"), uso.get("costo_usd"))
@@ -813,14 +855,45 @@ def _lanzar_ia(rid: int, contrato: dict[str, Any], docs: list[dict[str, Any]], p
         finally:
             with _IA_LOCK:
                 _IA_EN_CURSO.discard(rid)
+                _IA_PROGRESO.pop(rid, None)
 
     threading.Thread(target=run, daemon=True, name=f"ia-{rid}").start()
 
 
+def _es_local(request: Request) -> bool:
+    """Petición hecha desde el mismo computador donde corre Vigía (y no desde otra página web)."""
+    host = (request.client.host if request.client else "") or ""
+    origen = request.headers.get("origin") or ""
+    origen_ok = not origen or bool(re.match(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", origen))
+    locales = {"127.0.0.1", "::1", "localhost", *filter(None, os.environ.get("VIGIA_HOSTS_LOCALES", "").split(","))}
+    return host in locales and origen_ok
+
+
 @app.get("/api/ia/estado")
-def ia_estado() -> dict[str, Any]:
-    """Si el análisis con IA está disponible, con qué modelo y a qué precio."""
-    return revision_ia.estado()
+def ia_estado(request: Request) -> dict[str, Any]:
+    """Qué IA está disponible: la gratuita (Gemini, Mistral…), la API de pago de Claude y el lector de escaneos (OCR)."""
+    return {**revision_ia.estado(), "gratis": revision_gratis.estado(), "ocr": ocr.estado(),
+            "puede_guardar_claves": _es_local(request)}
+
+
+class ClaveIn(BaseModel):
+    proveedor: str
+    clave: str = ""
+
+
+@app.post("/api/ia/clave")
+def guardar_clave(req: ClaveIn, request: Request) -> dict[str, Any]:
+    """Guarda en el archivo .env de este computador la clave gratuita de un servicio de IA (o la borra si va vacía)."""
+    if not _es_local(request):
+        raise HTTPException(status_code=403, detail="Las claves solo se pueden guardar desde el computador donde corre Vigía.")
+    provs = {x["id"]: x for x in revision_gratis.estado()["proveedores"]}
+    if req.proveedor not in provs or not provs[req.proveedor]["variable"]:
+        raise HTTPException(status_code=400, detail="Servicio no válido.")
+    try:
+        config_local.guardar(provs[req.proveedor]["variable"], req.clave)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return revision_gratis.estado()
 
 
 @app.post("/api/contratos/{id_contrato}/revision")
@@ -828,7 +901,8 @@ def revisar_documentos(
     id_contrato: str,
     archivos: list[UploadFile] = File(default=[]),
     secop: bool = Query(False, description="Intentar traer los documentos de SECOP II automáticamente"),
-    ia: bool = Query(False, description="Además, análisis profundo con IA (requiere ANTHROPIC_API_KEY)"),
+    ia: bool = Query(False, description="Además, análisis profundo con IA (gratuita si está conectada)"),
+    motor: str = Query("auto", description="auto (primero la gratuita) | gratis | claude (API de pago)"),
 ) -> dict[str, Any]:
     """Lee los documentos del contrato (subidos y/o de SECOP II), busca irregularidades y guarda la revisión."""
     with get_db() as conn:
@@ -852,42 +926,46 @@ def revisar_documentos(
         docs.extend(revision.extract(nombre, data))
     docs = docs[: revision.MAX_FILES]
     resultado = revision.analizar(contrato, docs)
-    ia_info = revision_ia.estado() if ia else None
+    elegido, motivo = _elegir_motor(motor) if ia else (None, None)
     ia_estado = "no_solicitada"
     if ia:
-        ia_estado = "procesando" if ia_info["disponible"] else "no_disponible"
+        ia_estado = "procesando" if elegido else "no_disponible"
     with get_db() as conn:
         rid = revision.guardar(conn, id_contrato, resultado, docs, fuentes, ia_estado)
-        if ia and not ia_info["disponible"]:
-            revision.actualizar_ia(conn, rid, "no_disponible", error=ia_info["motivo"])
-    if ia_estado == "procesando":
-        _lanzar_ia(rid, contrato, docs, resultado["hallazgos"])
+        if ia and not elegido:
+            revision.actualizar_ia(conn, rid, "no_disponible", error=motivo)
+    if elegido:
+        _lanzar_ia(rid, contrato, docs, resultado["hallazgos"], elegido)
     with get_db() as conn:
         out = revision.obtener(conn, rid)
-    out["ia_estimacion"] = revision_ia.estimar(docs) if ia else None
+    out["ia_estimacion"] = revision_ia.estimar(docs) if elegido == "claude" else None
+    out["ia_motor"] = elegido
     return out
 
 
 @app.post("/api/revisiones/{rid}/ia")
-def revision_con_ia(rid: int) -> dict[str, Any]:
+def revision_con_ia(rid: int, motor: str = Query("auto", description="auto | gratis | claude")) -> dict[str, Any]:
     """Lanza (o repite) el análisis con IA sobre los documentos ya guardados de una revisión."""
-    info = revision_ia.estado()
-    if not info["disponible"]:
-        raise HTTPException(status_code=400, detail=info["motivo"])
+    elegido, motivo = _elegir_motor(motor)
+    if not elegido:
+        raise HTTPException(status_code=400, detail=motivo)
+    if rid in _IA_EN_CURSO:
+        raise HTTPException(status_code=409, detail="Ya hay un análisis con IA en curso para esta revisión.")
     with get_db() as conn:
         rev = revision.obtener(conn, rid)
         if not rev:
             raise HTTPException(status_code=404, detail="Revisión no encontrada")
         contrato = _contrato(conn, rev["id_contrato"])
         docs = revision.cargar_documentos(conn, rid)
-        est = revision_ia.estimar(docs)
-        if est["excede_tope"]:
+        est = revision_ia.estimar(docs) if elegido == "claude" else None
+        if est and est["excede_tope"]:
             raise HTTPException(status_code=400, detail=f"Expediente demasiado grande (~{est['tokens_aprox']:,} tokens).")
         revision.actualizar_ia(conn, rid, "procesando")
-    _lanzar_ia(rid, contrato, docs, rev["hallazgos"])
+    _lanzar_ia(rid, contrato, docs, rev["hallazgos"], elegido)
     with get_db() as conn:
         out = revision.obtener(conn, rid)
     out["ia_estimacion"] = est
+    out["ia_motor"] = elegido
     return out
 
 
@@ -897,9 +975,10 @@ def get_revision(rid: int) -> dict[str, Any]:
         rev = revision.obtener(conn, rid)
     if not rev:
         raise HTTPException(status_code=404, detail="Revisión no encontrada")
-    if rev["ia_estado"] == "procesando" and rid not in _IA_EN_CURSO:
+    if rev["ia_estado"] == "procesando" and rid not in _IA_EN_CURSO and not lote.en_cola(rid):
         rev["ia_estado"] = "error"
         rev["ia_error"] = "El análisis se interrumpió (¿se reinició el servidor?). Vuelve a lanzarlo."
+    rev["ia_progreso"] = _IA_PROGRESO.get(rid) or lote.progreso_ia(rid)
     return rev
 
 
@@ -950,6 +1029,111 @@ def revision_ia_manual(rid: int, req: RespuestaManualIn) -> dict[str, Any]:
         revision_ia.verificar_citas(data, revision.cargar_documentos(conn, rid))
         revision.actualizar_ia(conn, rid, "listo", data, None, revision_ia.MODELO_MANUAL, 0.0)
         return revision.obtener(conn, rid)
+
+
+# ---------------------------------------------------------------------------
+# Denuncia anónima por contrato
+# ---------------------------------------------------------------------------
+
+def _contexto_denuncia(id_contrato: str, rid: int | None = None) -> dict[str, Any]:
+    with get_db() as conn:
+        contrato = _contrato(conn, id_contrato)
+        if rid:
+            rev = revision.obtener(conn, rid)
+        else:
+            revs = revision.listar(conn, id_contrato)
+            rev = revs[0] if revs else None
+    try:
+        alertas = irregularity_engine.get_contract_alerts(id_contrato)["alerts"]
+    except sqlite3.Error:
+        alertas = []
+    return denuncia.contexto(contrato, alertas, rev)
+
+
+@app.get("/api/contratos/{id_contrato}/denuncia")
+def denuncia_contrato(id_contrato: str) -> dict[str, Any]:
+    """A quién denunciar este contrato (anónimamente), con qué correo, asunto y texto, y las preguntas para la entidad."""
+    return denuncia.resumen_json(_contexto_denuncia(id_contrato))
+
+
+@app.get("/api/contratos/{id_contrato}/denuncia.pdf")
+def denuncia_pdf(id_contrato: str, para: str = Query(..., description="Clave del destinatario (procuraduria, contraloria…)")) -> Response:
+    """PDF anónimo de la denuncia, con hechos, citas comprobadas, normas, solicitud y preguntas."""
+    ctx = _contexto_denuncia(id_contrato)
+    if not ctx["hallazgos"]:
+        raise HTTPException(status_code=404, detail="Este contrato no tiene hallazgos para denunciar. Revisa sus documentos primero.")
+    try:
+        contenido = denuncia.pdf(ctx, para)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return _attachment(contenido, "application/pdf", denuncia.nombre_archivo(ctx, para))
+
+
+# ---------------------------------------------------------------------------
+# Revisión en lote
+# ---------------------------------------------------------------------------
+
+@app.post("/api/lote")
+def iniciar_lote(
+    f: Filters = Depends(),
+    limit: int = Query(20, ge=1, le=500, description="Cuántos contratos revisar"),
+    nivel: str | None = Query(None, description="Solo estos niveles de riesgo, p. ej. alto,critico"),
+    solo_nuevos: bool = Query(True, description="Saltar contratos que ya tienen una revisión"),
+    ia: bool = Query(True, description="Hacer el análisis con IA (gratuita si está conectada)"),
+    motor: str = Query("auto"),
+    ids: str | None = Query(None, description="En vez de los de mayor riesgo, estos contratos (separados por coma)"),
+) -> dict[str, Any]:
+    """Revisa muchos contratos seguidos: descarga de SECOP II, OCR, verificaciones, IA y quedan listos para denunciar."""
+    if lote.corriendo():
+        raise HTTPException(status_code=409, detail="Ya hay un lote en curso; espera a que termine o detenlo.")
+    where_sql, params = f.where()
+    with get_db() as conn:
+        if ids:
+            contratos = [_contrato(conn, i.strip()) for i in ids.split(",") if i.strip()][:limit]
+        else:
+            candidatos = reports.ranked_contracts(conn, where_sql, params, order="prioridad",
+                                                  limit=min(limit * 5, 2000) if solo_nuevos else limit, nivel=nivel)
+            if solo_nuevos:
+                ya = revision.ultimas(conn, [r["id_contrato"] for r in candidatos])
+                candidatos = [r for r in candidatos if r["id_contrato"] not in ya]
+            contratos = [_contrato(conn, r["id_contrato"]) for r in candidatos[:limit]]
+    if not contratos:
+        raise HTTPException(status_code=404, detail="No hay contratos para revisar con estos filtros (¿ya se ejecutó el análisis "
+                                                    "de riesgo o ya están todos revisados?).")
+    elegido, motivo = _elegir_motor(motor) if ia else (None, "no solicitado")
+    return lote.iniciar(contratos, elegido, motivo)
+
+
+@app.get("/api/lote")
+def estado_lote() -> dict[str, Any]:
+    return lote.estado()
+
+
+@app.post("/api/lote/detener")
+def detener_lote() -> dict[str, Any]:
+    lote.detener()
+    return lote.estado()
+
+
+@app.get("/api/lote/denuncias.zip")
+def denuncias_lote(ids: str | None = Query(None, description="Contratos (separados por coma); por defecto, los del último lote")) -> Response:
+    """ZIP con las denuncias anónimas en PDF de los contratos del lote, un índice (a quién y con qué asunto) y una guía."""
+    if ids:
+        contextos = [_contexto_denuncia(i.strip()) for i in ids.split(",") if i.strip()][:300]
+    else:
+        with get_db() as conn:
+            revs = [r for r in (revision.obtener(conn, rid) for rid in lote.ids_revisados()) if r]
+        contextos = [_contexto_denuncia(r["id_contrato"], r["id"]) for r in revs]
+    contextos = [c for c in contextos if c["hallazgos"]]
+    if not contextos:
+        raise HTTPException(status_code=404, detail="Todavía no hay contratos con hallazgos para denunciar.")
+    try:
+        contenido = denuncia.zip_lote(contextos)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return _attachment(contenido, "application/zip", f"denuncias_anonimas_{datetime.now():%Y%m%d_%H%M}.zip")
 
 
 @app.get("/api/contratos/{id_contrato}/revisiones")

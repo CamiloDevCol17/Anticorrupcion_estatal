@@ -779,3 +779,29 @@ tr.is-clickable { cursor: pointer; }
 @keyframes vigia-spin { to { transform: rotate(360deg); } }
 @media (max-width: 860px) { .seg-form { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 520px) { .seg-form { grid-template-columns: 1fr; } }
+
+/* IA gratuita, OCR, lote y denuncia anónima (v6) */
+.ia-config-box { margin: 10px 16px 14px; padding: 8px 12px; border: 1px solid var(--line-dark); background: var(--ink-2); }
+.ia-config-box > summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.prov { margin: 8px 0; padding: 8px 10px; border-left: 3px solid var(--line-dark); font-size: 13px; }
+.prov--ok { border-left-color: #6E9C6B; }
+.prov a { color: var(--gold); }
+.clave-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.clave-form input { flex: 1; min-width: 220px; padding: 6px 8px; background: var(--ink); color: var(--text-hi); border: 1px solid var(--line-dark); font-family: var(--font-mono); font-size: 12px; }
+.ia-conectar { margin: 10px 0; padding: 10px 12px; border: 1px dashed rgba(110,156,107,.6); background: rgba(110,156,107,.06); font-size: 13px; }
+.ia-otras { margin-top: 10px; }
+.ia-otras > summary { cursor: pointer; }
+.lote-form { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 6px 16px 14px; font-size: 13px; }
+#lote-estado:not(:empty) { margin: 0 16px 16px; }
+.lote-form input[type=number] { width: 70px; margin-left: 6px; padding: 5px 6px; background: var(--ink); color: var(--text-hi); border: 1px solid var(--line-dark); }
+.lote-form .rev-check { margin: 0; }
+.lote-estado table { margin-top: 8px; }
+.lote__acciones { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.denuncia { margin-top: 18px; padding: 12px 14px; border: 1px solid rgba(179,63,50,.55); background: rgba(179,63,50,.06); }
+.denuncia h4 { margin: 0 0 6px; color: #E9806F; }
+.dest { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line-dark); background: var(--ink-2); }
+.dest--rec { border-color: rgba(185,146,47,.7); }
+.dest__head { display: flex; gap: 8px; align-items: center; }
+.dest__tag { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; color: var(--gold); border: 1px solid rgba(185,146,47,.6); padding: 1px 6px; }
+.dest__acciones { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 4px; }
+.dest code { font-family: var(--font-mono); font-size: 12px; color: var(--text-hi); }

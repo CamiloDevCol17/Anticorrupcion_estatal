@@ -4,3 +4,8 @@ requests>=2.31.0
 python-multipart>=0.0.9
 pypdf>=4.0
 anthropic>=2.17.0
+# Lectura de documentos escaneados (OCR con Tesseract, que se instala aparte)
+pypdfium2>=4.30
+pillow>=10.1
+# Denuncias anónimas en PDF
+fpdf2>=2.7

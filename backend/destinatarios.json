@@ -1,0 +1,57 @@
+{
+  "_nota": "Canales oficiales para denunciar. Revisados en diciembre de 2026 con fuentes públicas (sitios de las entidades y documentos oficiales que los citan). Los canales cambian: confirma en el sitio web oficial antes de enviar. Puedes editar este archivo para agregar o corregir correos.",
+  "nacionales": {
+    "procuraduria": {
+      "nombre": "Procuraduría General de la Nación",
+      "para_que": "Faltas disciplinarias de los servidores públicos en la contratación: saltarse la modalidad de selección, planeación deficiente, supervisión que no supervisa, prórrogas y adiciones sin soporte.",
+      "correos": ["quejas@procuraduria.gov.co"],
+      "web": "https://www.procuraduria.gov.co",
+      "telefonos": "Línea gratuita 018000 940 808 · 142",
+      "anonimo": "Recibe quejas anónimas; para tramitarlas exige datos concretos y pruebas, que van en el PDF."
+    },
+    "contraloria": {
+      "nombre": "Contraloría General de la República",
+      "para_que": "Posible pérdida o mal uso de recursos públicos: sobrecostos, pagos sin soporte, adiciones injustificadas, servicios pagados y no prestados.",
+      "correos": ["cgr@contraloria.gov.co"],
+      "web": "https://www.contraloria.gov.co",
+      "telefonos": "(601) 518 7000",
+      "anonimo": "Puedes enviar la denuncia sin identificarte; aporta los hechos y pruebas concretas."
+    },
+    "fiscalia": {
+      "nombre": "Fiscalía General de la Nación",
+      "para_que": "Posibles delitos contra la administración pública (contrato sin cumplimiento de requisitos legales, interés indebido, peculado). Úsala cuando haya indicios serios.",
+      "correos": ["denunciaanonima@fiscalia.gov.co", "hechoscorrupcion@fiscalia.gov.co"],
+      "web": "https://www.fiscalia.gov.co",
+      "telefonos": "Línea 122",
+      "anonimo": "Tiene correo para denuncias anónimas. Los escritos anónimos sin datos concretos se archivan: por eso el PDF trae citas, archivos y páginas."
+    },
+    "transparencia": {
+      "nombre": "Secretaría de Transparencia de la Presidencia",
+      "para_que": "Reportar posibles hechos de corrupción para que los articule con los órganos de control.",
+      "correos": [],
+      "web": "https://www.secretariatransparencia.gov.co",
+      "telefonos": "",
+      "anonimo": "Usa el canal de denuncias de su sitio web."
+    }
+  },
+  "territoriales": {
+    "medellin": {
+      "contraloria": {
+        "nombre": "Contraloría General de Medellín",
+        "para_que": "Control fiscal de los recursos del Distrito de Medellín y sus entidades.",
+        "correos": [],
+        "web": "https://www.cgm.gov.co",
+        "telefonos": "(604) 251 7235 · (604) 511 1511 · 018000 910 315",
+        "anonimo": "Usa el formulario de denuncias de su sitio web o llama; confirma allí su correo."
+      },
+      "personeria": {
+        "nombre": "Personería de Medellín",
+        "para_que": "Vigilancia de la conducta de los servidores del Distrito y acompañamiento a la ciudadanía.",
+        "correos": [],
+        "web": "https://www.personeriamedellin.gov.co",
+        "telefonos": "",
+        "anonimo": "Usa el canal de PQRSD de su sitio web."
+      }
+    }
+  }
+}

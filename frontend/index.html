@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css?v=5" />
+<link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body>
 <div id="version-banner" hidden style="background:#B33F32;color:#fff;padding:10px 16px;font:14px/1.4 system-ui,sans-serif;text-align:center">
@@ -149,6 +149,33 @@
           <tbody id="queue-body"><tr><td colspan="5" class="empty">Cargando…</td></tr></tbody>
         </table>
       </div>
+    </article>
+
+    <article class="panel panel--wide" id="lote-panel">
+      <header class="panel__head">
+        <h2>Revisión en lote y denuncias anónimas</h2>
+      </header>
+      <p class="panel__note">Vigía toma los contratos de mayor riesgo (con los filtros de arriba), descarga sus documentos de SECOP II, lee los escaneos con OCR, los analiza con IA gratuita y deja lista una <strong>denuncia anónima en PDF</strong> para cada uno, con a quién enviarla. Tú solo revisas y envías.</p>
+      <details class="ia-config-box" open>
+        <summary>IA gratuita y lector de escaneos</summary>
+        <div id="ia-config"><p class="caso__meta">Consultando…</p></div>
+      </details>
+      <div class="lote-form">
+        <label>Contratos <input type="number" id="lote-n" min="1" max="500" value="20" /></label>
+        <label>Riesgo
+          <select id="lote-nivel" class="mini-select">
+            <option value="critico,alto">Crítico y alto</option>
+            <option value="critico">Solo crítico</option>
+            <option value="critico,alto,medio">Crítico, alto y medio</option>
+            <option value="">Todos con alertas</option>
+          </select>
+        </label>
+        <label class="rev-check"><input type="checkbox" id="lote-ia" checked /> Análisis con IA gratuita</label>
+        <label class="rev-check"><input type="checkbox" id="lote-nuevos" checked /> Solo los que no he revisado</label>
+        <button class="btn btn--primary" type="button" id="lote-iniciar">Revisar en lote</button>
+        <span class="caso__meta" id="lote-msg"></span>
+      </div>
+      <div id="lote-estado" class="lote-estado"></div>
     </article>
 
     <article class="panel panel--wide" id="casos-panel">
@@ -305,11 +332,11 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-<script src="apps.js?v=5"></script>
+<script src="apps.js?v=7"></script>
 <script>
   // Si el navegador sigue usando un apps.js viejo (caché), se avisa en vez de quedarse «Cargando…».
   setTimeout(function () {
-    if (window.VIGIA_JS_VERSION !== "5") document.getElementById("version-banner").hidden = false;
+    if (window.VIGIA_JS_VERSION !== "7") document.getElementById("version-banner").hidden = false;
   }, 3000);
 </script>
 </body>
