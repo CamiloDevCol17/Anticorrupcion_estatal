@@ -2,14 +2,14 @@
 
 **Sistema de monitoreo ciudadano sobre datos abiertos de contratación pública (SECOP II)**
 
-Vigía descarga, analiza y califica contratos del Estado colombiano usando datos abiertos de [SECOP II (datos.gov.co)](https://www.datos.gov.co), detectando automáticamente **15 patrones de irregularidad** que incluyen fraccionamiento de contratos, valores atípicos, conflictos de interés, empresas de fachada, ventanas de licitación sospechosamente cortas, y más.
+Vigía descarga, analiza y califica contratos del Estado colombiano usando datos abiertos de [SECOP II (datos.gov.co)](https://www.datos.gov.co), detectando automáticamente **23 patrones de irregularidad** que incluyen fraccionamiento de contratos, valores atípicos, conflictos de interés, empresas de fachada, ventanas de licitación sospechosamente cortas, contratistas sancionados, contratación en Ley de Garantías, y más. Cada alerta cita la norma que la sustenta, y cada contrato tiene una **línea de tiempo** construida en vivo con su expediente de SECOP II.
 
 ---
 
 ## 📂 Estructura del proyecto
 
 ```
-├── analizar.py                    # ⭐ Análisis masivo en un comando: descarga/importa → 20 reglas → reportes CSV
+├── analizar.py                    # ⭐ Análisis masivo en un comando: descarga/importa → 23 reglas → reportes CSV
 ├── revisar.py                     # ⭐ Revisión automática de los documentos de uno o muchos contratos
 ├── main.py                        # Ingesta incremental de contratos SECOP II (Socrata API)
 ├── estadisticas.py                # Consultas rápidas de verificación sobre la base local
@@ -17,11 +17,13 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 ├── backend/
 │   ├── api.py                     # API REST (FastAPI) — dashboard + motor de alertas
 │   ├── db.py                      # Esquema, migraciones y normalización de registros SECOP
-│   ├── irregularity_engine.py     # Motor de detección: 20 reglas de riesgo + puntaje combinado
+│   ├── irregularity_engine.py     # Motor de detección: 23 reglas de riesgo + puntaje combinado
 │   ├── importer.py                # Importación masiva de CSV/JSON propios o exportados de datos.gov.co
 │   ├── reports.py                 # Priorización, rankings y exportación CSV
 │   ├── casos.py                   # Agrupa alertas en casos, mide solidez y arma la ruta de denuncia
-│   ├── legal.py                   # Normas, documentos a pedir y autoridad competente por regla
+│   ├── legal.py                   # Normas, documentos a pedir y autoridad competente por regla y por señal
+│   ├── expediente.py              # Expediente en vivo del contrato: línea de tiempo y señales (garantías, ejecución, supervisor…)
+│   ├── registros.py               # Copia local de sanciones: SIRI (Procuraduría) y multas publicadas en SECOP
 │   ├── docgen.py                  # Genera peticiones y denuncias en Word (.docx) y paquetes .zip
 │   ├── revision.py                # Lee los documentos del contrato (PDF/Word/Excel/ZIP) y busca irregularidades
 │   ├── revision_ia.py             # Análisis profundo opcional de los documentos con IA (Claude)
@@ -44,7 +46,7 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 Vigía está pensado para que **no tengas que revisar contratos uno por uno**:
 
 1. **Descarga automática**: al arrancar la API, si la base está vacía descarga los últimos 30 días de SECOP II y los analiza. Luego repite la sincronización **cada 6 horas** (configurable con `VIGIA_AUTO_SYNC_HOURS`; `0` la apaga).
-2. **Análisis en lote**: las 20 reglas recorren toda la base en streaming. Referencia: ~10 s para 200.000 contratos en un equipo normal.
+2. **Análisis en lote**: las 23 reglas recorren toda la base en streaming. Referencia: ~10 s para 200.000 contratos en un equipo normal.
 3. **Puntaje combinado**: cada contrato recibe un puntaje 0–100 (`100·(1 − Π(1 − sᵢ/100))`), así muchas alertas leves no superan a una crítica.
 4. **Cola de revisión**: los contratos se ordenan por **prioridad = riesgo × log10(valor)**: primero lo que es riesgoso *y* caro.
 5. **Reportes listos para Excel**: CSV con separador `;` y la explicación de cada hallazgo.
@@ -285,6 +287,9 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_TESSERACT` | Ruta de `tesseract.exe` si no está en el lugar habitual | — |
 | `VIGIA_OCR_MAX_PAGINAS` · `VIGIA_OCR_DPI` | Páginas máximas por documento a leer con OCR · resolución | `150` · `200` |
 | `VIGIA_LOTE_PAUSA` | Segundos entre contratos del lote (para no saturar SECOP II) | `3` |
+| `VIGIA_REGISTROS` | `0` no descarga los registros de sanciones (SIRI y multas) antes de analizar | — |
+| `VIGIA_REGISTROS_DIAS` | Días que dura la copia local de los registros de sanciones antes de volver a descargarla | `7` |
+| `VIGIA_EXPEDIENTE_HORAS` | Horas que se reutiliza el expediente en vivo de un contrato antes de volver a consultarlo | `12` |
 
 ### Pruebas
 
@@ -336,7 +341,12 @@ python backend/ingest_procesos.py
 
 # Enriquecer proveedores con datos de Cámara de Comercio (habilita regla R14)
 python backend/enrich_rues.py
+
+# Descargar los registros de sanciones (habilita R21 y R22; también se hace solo antes de cada análisis)
+python backend/registros.py            # --forzar para descargar aunque la copia sea reciente
 ```
+
+> Si ya tenías procesos descargados con una versión anterior, vuelve a ejecutar `python backend/ingest_procesos.py`: antes se leían mal la fecha de cierre y el número de oferentes, y R15 casi no se activaba. La columna nueva `orden_entidad` (nacional/territorial, usada por R23) se completa sola al iniciar la API.
 
 ### 5. Levantar la API y el dashboard
 
@@ -359,7 +369,7 @@ O accede a la documentación interactiva: **http://127.0.0.1:8001/docs**
 
 ---
 
-## 🔍 Reglas de detección de irregularidades (20 reglas)
+## 🔍 Reglas de detección de irregularidades (23 reglas)
 
 | ID | Regla | Severidad | Qué detecta |
 |----|-------|-----------|-------------|
@@ -372,19 +382,81 @@ O accede a la documentación interactiva: **http://127.0.0.1:8001/docs**
 | R7 | Outlier estadístico | 🟠 Media | Valor >3 desviaciones estándar para su modalidad/departamento |
 | R8 | Adición de tiempo | 🔴 Alta | Contratos con >180 días adicionados |
 | R9 | Pago adelantado | 🟠 Media | Contratos con anticipos habilitados |
-| R10 | Objeto genérico | 🔴 Alta | Objeto del contrato <30 caracteres con valor >$10M |
+| R10 | Objeto genérico o vago | 🔴 Alta / 🟠 Media | Objeto <30 caracteres con valor >$10M (alta), u objeto vago tipo «apoyo a la gestión» sin detalle técnico para más de $100M (media) |
 | R11 | Carrusel de contratación | 🔴 Alta | Proveedor con contratos en ≥5 entidades diferentes |
 | R12 | Ejecución corta + valor alto | 🔴 Crítica | Contratos >$100M con <30 días de ejecución |
 | R13 | Desajuste geográfico | 🟠 Media | Contratista domiciliado fuera de la región de la entidad |
-| R14 | Empresa nueva | 🔴 Crítica | Empresa creada <6 meses antes de obtener el contrato (requiere RUES) |
-| R15 | Ventana de licitación corta / oferente único | 🔴 Crítica | ≤3 días entre publicación y cierre, o un solo oferente en proceso competitivo (requiere Procesos) |
+| R14 | Empresa nueva | 🔴 Alta / 🟠 Media | Empresa matriculada <6 meses (alta) o 6–12 meses (media) antes del contrato; la ley permite acreditar la experiencia de los socios (requiere RUES) |
+| R15 | Ventana de licitación corta / oferente único | 🔴 Crítica / 🟠 Media | Cierre el mismo día de la publicación o ≤3 días en procesos que no son de mínima cuantía (en mínima basta 1 día hábil); un solo oferente es indicio, no ilegal (requiere Procesos) |
 | R16 | Pagos mayores al valor | 🔴 Crítica | El valor pagado supera el valor del contrato |
-| R17 | Representante legal compartido | 🔴 Alta | Proveedores distintos con el mismo representante legal en la misma entidad |
+| R17 | Representante legal compartido | 🟠 Media | Proveedores distintos con el mismo representante legal en la misma entidad: posible colusión si compitieron en el mismo proceso (SIC) |
 | R18 | Contratos simultáneos | 🟠 Media/Alta | Persona natural con 3+ contratos cuyas ejecuciones se traslapan |
-| R19 | Ley de Garantías | 🟠 Media | Contratación directa durante la restricción de la Ley 996 de 2005 (verificar excepciones) |
+| R19 | Ley de Garantías | 🟠 Media | Contratación directa (incluidos régimen especial e interadministrativos) en los 4 meses previos a la elección presidencial; excluye las excepciones del art. 33 y a las entidades sanitarias |
 | R20 | Objeto repetido en ráfaga | 🟠 Media | 3+ contratos con objeto idéntico en 60 días en la misma entidad |
+| R21 | Contratista con sanción disciplinaria | 🔴 Alta / 🟠 Media | El documento del contratista o de su representante legal aparece en el SIRI con destitución (inhabilita 5 años) o inhabilidad vigente al firmar (requiere registros) |
+| R22 | Multas reiteradas | 🔴 Alta / 🟠 Media | 2 o más multas o sanciones publicadas en SECOP en los 3 años previos a la firma; 5 o más inhabilitan (art. 90 Ley 1474) (requiere registros) |
+| R23 | Convenio interadministrativo en periodo electoral | 🟠 Media | Entidad territorial que firma un contrato o convenio interadministrativo con recursos en los 4 meses previos a cualquier elección (parágrafo art. 38 Ley 996) |
 
 Cambios de calibración frente a la versión anterior (menos falsos positivos): R4 también detecta proveedores con ≥40% del valor de la entidad; R5 distingue errores leves de "hechos cumplidos" (>30 días); R7 usa mediana/MAD sobre log10(valor) en lugar de media+3σ; R9 y R13 bajan a severidad baja/media (anticipos y proveedores de Bogotá son comunes); R11 solo cuenta contratación directa.
+
+Revisión legal de las reglas (cada alerta muestra ahora su norma en el detalle del contrato):
+
+- **R1** cita el art. 24 num. 8 de la Ley 80 y aclara que solo hay fraccionamiento si es la misma necesidad partida en varios contratos.
+- **R10** ya no marca solo objetos cortos: también detecta objetos vagos en contratos grandes.
+- **R14** baja de crítica: una empresa nueva puede acreditar la experiencia de sus socios (Decreto 1082, art. 2.2.1.1.1.5.2).
+- **R15** no se aplica a contratación directa ni a régimen especial; en mínima cuantía la ley exige solo un día hábil, y el oferente único está permitido (Decreto 1082, art. 2.2.1.1.2.2.6), por eso queda como indicio.
+- **R17** se dirige a la SIC (colusión: Decreto 2153 de 1992, art. 47 num. 9; art. 410A del Código Penal) y no a la Fiscalía de entrada.
+- **R19** reconoce todas las excepciones del art. 33 de la Ley 996 (la de «gastos inaplazables» fue declarada inexequible en la Sentencia C-1153 de 2005), incluye régimen especial e interadministrativos (Circular 006 de 2025 de Colombia Compra) y advierte que la urgencia manifiesta no es por sí sola una excepción.
+
+---
+
+## 🧭 Expediente en vivo y línea de tiempo
+
+Al abrir un contrato en el dashboard, Vigía consulta en ese momento los datos abiertos de SECOP II (proceso, garantías, ejecución, modificaciones y suspensiones) y arma su **línea de tiempo**: proceso publicado → cierre de ofertas → adjudicado → firma → garantía → inicio → suspensiones y modificaciones → última entrega registrada → fin previsto → plazo para liquidar, con los días que pasaron entre cada paso. Los pasos futuros se ven con un punto vacío.
+
+Debajo aparecen las señales del expediente, cada una con su norma y la pregunta que conviene hacerle a la entidad:
+
+| Señal | Cuándo aparece | Norma |
+|---|---|---|
+| Sin supervisor | SECOP muestra el supervisor como «No definido» | Ley 1474 de 2011, arts. 83 y 84 |
+| Sin garantía registrada | Más de 15 días desde la firma sin garantía. Media en procesos competitivos; baja en directa o mínima cuantía de $200M o más (allí no es obligatoria, pero debe justificarse); no aplica a empréstitos ni interadministrativos | Ley 1150 de 2007, art. 7; Decreto 1082, art. 2.2.1.2.1.4.5 |
+| Sin fecha de inicio | Más de 30 días después de la firma sin inicio registrado | Ley 80 de 1993, art. 41; Ley 1712 de 2014, arts. 9 lit. e) y 10 |
+| Entregas con retraso | Al menos 2 entregas y 30 % o más llegaron tarde o ya vencieron sin registro | Ley 80 de 1993, art. 4 num. 1; Ley 1474 de 2011, art. 84 |
+| Poca difusión | El proceso tuvo menos de 10 visualizaciones | Ley 80 de 1993, art. 24; Decreto 1082, art. 2.2.1.1.1.7.1 |
+| Ventana corta / oferente único | Solo si la regla R15 no lo detectó ya con los datos locales | Decreto 1082, arts. 2.2.1.2.1.5.2 num. 3 y 2.2.1.1.2.2.6 |
+| Dependencia de un proveedor (informativa) | 80 % o más de lo que el proveedor ha recibido viene de esta entidad | — |
+
+El expediente también muestra los antecedentes del contratista en los registros de sanciones. Se guarda en la base (12 horas por defecto) y, si SECOP no responde, se muestra la última copia con un aviso. Las señales del expediente entran en la denuncia del contrato.
+
+## 🧾 Registros de sanciones (SIRI y multas)
+
+Antes de cada análisis Vigía descarga (una vez por semana) dos registros públicos y los guarda en la base local, sin nombres, solo con el número de documento:
+
+- **SIRI de la Procuraduría** (`iaeu-rcn6`): sanciones disciplinarias, con la fecha en que termina la inhabilidad. La destitución inhabilita para contratar 5 años desde la ejecutoria (Ley 80, art. 8 num. 1 lit. d).
+- **Multas y sanciones publicadas en SECOP** (`4n4q-k399`).
+
+Con ellos funcionan R21 y R22. Una coincidencia de documento no prueba que sea la misma persona ni que la sanción siga en firme: hay que confirmarlo en el certificado de antecedentes de la Procuraduría y en el RUP.
+
+```bash
+cd backend
+python registros.py            # descarga si la copia tiene más de 7 días
+python registros.py --forzar   # descarga siempre
+```
+
+## ⚖️ Base legal verificada
+
+Las normas que citan las alertas, las señales y las denuncias se revisaron contra el texto vigente (Régimen Legal de Bogotá, Función Pública, Corte Constitucional y Colombia Compra Eficiente). Lo principal:
+
+- **Ley 80 de 1993**: art. 8 (inhabilidades: lit. d destitución, lit. g y h parentesco entre proponentes), art. 24 num. 8 (no eludir procedimientos), art. 26 (responsabilidad), art. 32 num. 3 (prestación de servicios), art. 40 par. (anticipos y adiciones de hasta el 50 %).
+- **Ley 1150 de 2007**: art. 2 (modalidades), art. 5 num. 1 (requisitos adecuados y proporcionales), art. 7 (garantías y sus excepciones), art. 17 (multas con debido proceso).
+- **Ley 1474 de 2011**: arts. 83 y 84 (supervisión), art. 90 (inhabilidad por incumplimiento reiterado, modificado por la Ley 1955 de 2019 y la Ley 2195 de 2022), art. 91 (anticipos).
+- **Ley 996 de 2005**: art. 33 (contratación directa en los 4 meses previos a la elección presidencial y sus excepciones, con la Sentencia C-1153 de 2005) y parágrafo del art. 38 (convenios interadministrativos de entidades territoriales en los 4 meses previos a cualquier elección); Circular Externa 006 de 2025 de Colombia Compra.
+- **Decreto 1082 de 2015**: oferente único válido (2.2.1.1.2.2.6), experiencia de los socios en empresas nuevas (2.2.1.1.1.5.2), limitación territorial a Mipymes válida (2.2.1.2.4.2.3), garantías en directa (2.2.1.2.1.4.5).
+- **Colusión**: Decreto 2153 de 1992, art. 47 num. 9; Ley 1340 de 2009 (SIC); art. 410A del Código Penal.
+- **Código Penal**: arts. 408 (inhabilidades), 409 (interés indebido), 410 (contrato sin requisitos legales), 410A (acuerdos restrictivos de la competencia).
+- **Denuncia anónima**: Ley 962 de 2005, art. 81. **Publicación de contratos**: Ley 1712 de 2014, arts. 9 lit. e) y 10.
+
+Varias alertas bajaron de severidad o quedaron como indicio porque la ley permite la conducta (oferente único, empresa nueva con socios con experiencia, limitación territorial a Mipymes, garantías en contratación directa). Las alertas no son acusaciones: señalan qué pedir y a quién.
 
 ---
 
@@ -400,7 +472,8 @@ Cambios de calibración frente a la versión anterior (menos falsos positivos): 
 | GET | `/api/stats/timeline` | Serie de tiempo de contratos |
 | GET | `/api/contratos` | Listado paginado de contratos |
 | GET | `/api/contratos/{id}` | Detalle de un contrato |
-| GET | `/api/contratos/{id}/alertas` | Alertas de un contrato específico |
+| GET | `/api/contratos/{id}/alertas` | Alertas de un contrato específico (con la norma de cada una) |
+| GET | `/api/contratos/{id}/expediente` | Expediente en vivo: línea de tiempo, señales, garantías, entregas y antecedentes (`?refrescar=true` ignora la copia guardada; 502 si SECOP no responde y no hay copia) |
 | GET | `/api/stats/irregularidades` | Resumen de alertas detectadas |
 | POST | `/api/scan/run` | Ejecutar escaneo completo (`?background=true` para segundo plano) |
 | POST | `/api/ingest/run` | Descargar de SECOP II y analizar, en segundo plano |
@@ -414,7 +487,7 @@ Cambios de calibración frente a la versión anterior (menos falsos positivos): 
 | GET | `/api/export/proveedores.csv` / `entidades.csv` | Exportar rankings |
 | GET | `/api/casos` | Casos agrupados con solidez, resumen, autoridades y seguimiento (filtros `solidez_min`, `estado`: `activos`, `nuevo`, `en_curso`, `vencidos`, `descartado`, `todos`…) |
 | GET | `/api/casos/{id}` | Detalle del caso: hallazgos, normas, contexto y ruta de radicación |
-| POST | `/api/casos/{id}/documento` | Word para radicar (`tipo`: `peticion_entidad`, `solicitud_contraloria`, `solicitud_procuraduria`, `solicitud_fiscalia`, `solicitud_transparencia`) |
+| POST | `/api/casos/{id}/documento` | Word para radicar (`tipo`: `peticion_entidad`, `solicitud_contraloria`, `solicitud_procuraduria`, `solicitud_fiscalia`, `solicitud_transparencia`, `solicitud_sic`) |
 | POST | `/api/casos/paquete` | ZIP con guía, documentos por caso y seguimiento |
 | PUT | `/api/casos/{id}/seguimiento` | Estado, notas, número y fecha de radicado (calcula el vencimiento) |
 | GET | `/api/seguimiento` · `/api/seguimiento.csv` | Conteo por estado, plazos vencidos o por vencer · exportación |
@@ -435,6 +508,8 @@ Cambios de calibración frente a la versión anterior (menos falsos positivos): 
 | GET | `/api/departamentos` | Lista de departamentos |
 | GET | `/api/municipios` | Lista de municipios (filtrable por depto) |
 | GET | `/api/enriquecimiento/status` | Estado de enriquecimiento RUES y procesos |
+| GET | `/api/registros` | Estado de los registros de sanciones (filas, fecha de actualización, fuentes) |
+| POST | `/api/registros/actualizar` | Descarga los registros de sanciones y vuelve a analizar, en segundo plano |
 
 Todos los endpoints aceptan filtros: `q` (entidad, proveedor, NIT, id u objeto), `departamento`, `municipio`, `modalidad`, `fecha_inicio`, `fecha_fin`. `/api/contratos` además acepta `nivel`, `regla` y `orden`.
 
@@ -444,6 +519,13 @@ Todos los endpoints aceptan filtros: `q` (entidad, proveedor, NIT, id u objeto),
 
 - **SECOP II — Contratos Electrónicos**: Dataset `jbjy-vk9h` en [datos.gov.co](https://www.datos.gov.co/resource/jbjy-vk9h)
 - **SECOP II — Procesos de Contratación**: Dataset `p6dx-8zbt` en [datos.gov.co](https://www.datos.gov.co/resource/p6dx-8zbt)
+- **SECOP II — datos de ejecución**, usados por el expediente en vivo:
+  - Garantías: [`gjp9-cutm`](https://www.datos.gov.co/resource/gjp9-cutm)
+  - Ejecución (entregas y avances): [`mfmm-jqmq`](https://www.datos.gov.co/resource/mfmm-jqmq)
+  - Modificaciones: [`u8cx-r425`](https://www.datos.gov.co/resource/u8cx-r425)
+  - Suspensiones: [`u99c-7mfm`](https://www.datos.gov.co/resource/u99c-7mfm)
+- **SIRI — Sanciones disciplinarias de la Procuraduría**: [`iaeu-rcn6`](https://www.datos.gov.co/resource/iaeu-rcn6)
+- **Multas y sanciones publicadas en SECOP**: [`4n4q-k399`](https://www.datos.gov.co/resource/4n4q-k399)
 - **RUES**: [Registro Único Empresarial y Social](https://www.rues.org.co) — consulta pública de matrículas mercantiles
 
 ---

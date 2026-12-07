@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import db
+import legal
 
 # ---------------------------------------------------------------------------
 # Catálogo de reglas
@@ -85,7 +86,7 @@ RULES: dict[str, dict[str, Any]] = {
     },
     "R10_OBJETO_GENERICO": {
         "nombre": "Objeto genérico",
-        "descripcion": "Objeto del contrato de menos de 30 caracteres para un valor mayor a $10 millones.",
+        "descripcion": "Objeto de menos de 30 caracteres para más de $10 millones, u objeto vago («apoyo a la gestión» sin detalle) para más de $100 millones.",
         "requiere": None,
     },
     "R11_CARRUSEL_CONTRATACION": {
@@ -110,12 +111,12 @@ RULES: dict[str, dict[str, Any]] = {
     },
     "R15_VENTANA_LICITACION_CORTA": {
         "nombre": "Ventana de licitación corta",
-        "descripcion": "Tres días o menos entre la publicación y el cierre del proceso.",
+        "descripcion": "Tres días o menos entre la publicación y el cierre del proceso (en mínima cuantía, cierre el mismo día).",
         "requiere": "procesos",
     },
     "R15_OFERENTE_UNICO": {
         "nombre": "Oferente único",
-        "descripcion": "Un solo oferente en un proceso competitivo.",
+        "descripcion": "Un solo oferente en un proceso competitivo (permitido por la ley; indicio de poca competencia).",
         "requiere": "procesos",
     },
     "R16_PAGO_EXCEDE_VALOR": {
@@ -135,12 +136,27 @@ RULES: dict[str, dict[str, Any]] = {
     },
     "R19_LEY_GARANTIAS": {
         "nombre": "Contratación directa en Ley de Garantías",
-        "descripcion": "Contratación directa firmada durante la restricción de la Ley 996 de 2005 (verificar excepciones).",
+        "descripcion": "Contratación directa (incluido régimen especial e interadministrativos) firmada en los 4 meses previos a la elección presidencial (art. 33 Ley 996 de 2005), sin una excepción legal visible.",
         "requiere": None,
     },
     "R20_OBJETO_REPETIDO": {
         "nombre": "Objeto repetido en ráfaga",
         "descripcion": "Misma entidad con 3 o más contratos de objeto idéntico en 60 días (fraccionamiento por objeto).",
+        "requiere": None,
+    },
+    "R21_SANCIONADO_DESTITUCION": {
+        "nombre": "Contratista con sanción disciplinaria",
+        "descripcion": "El documento del contratista o de su representante legal aparece en el SIRI de la Procuraduría con destitución o inhabilidad vigente al firmar (Ley 80, art. 8 num. 1 lit. d).",
+        "requiere": "registros",
+    },
+    "R22_MULTAS_REITERADAS": {
+        "nombre": "Multas reiteradas del contratista",
+        "descripcion": "El contratista tiene 2 o más multas o sanciones publicadas en SECOP en los 3 años previos a la firma (Ley 1474, art. 90: 5 o más inhabilitan).",
+        "requiere": "registros",
+    },
+    "R23_CONVENIO_PERIODO_ELECTORAL": {
+        "nombre": "Convenio interadministrativo en periodo electoral",
+        "descripcion": "Entidad territorial que celebra un contrato o convenio interadministrativo con recursos en los 4 meses previos a una elección (parágrafo del art. 38 Ley 996 de 2005).",
         "requiere": None,
     },
 }
@@ -150,14 +166,63 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Periodos de restricción de contratación directa (Ley 996 de 2005, art. 33):
     # cuatro meses antes de la elección presidencial y hasta la segunda vuelta.
     "ley_garantias": [
+        {"desde": "2018-01-27", "hasta": "2018-06-17", "eleccion": "Presidencial 2018"},
         {"desde": "2022-01-29", "hasta": "2022-06-19", "eleccion": "Presidencial 2022"},
         {"desde": "2026-01-31", "hasta": "2026-06-21", "eleccion": "Presidencial 2026"},
+    ],
+    # Parágrafo del art. 38 de la Ley 996 de 2005: los cuatro meses anteriores a CUALQUIER elección
+    # (Congreso + Presidencia, o autoridades locales). Fechas de la Registraduría; las de 2025-2026
+    # coinciden con la Circular Externa 006 de 2025 de Colombia Compra Eficiente.
+    "ley_garantias_convenios": [
+        {"desde": "2017-11-11", "hasta": "2018-06-17", "eleccion": "Congreso y Presidencia 2018"},
+        {"desde": "2019-06-27", "hasta": "2019-10-27", "eleccion": "Autoridades locales 2019"},
+        {"desde": "2021-11-13", "hasta": "2022-06-19", "eleccion": "Congreso y Presidencia 2022"},
+        {"desde": "2023-06-29", "hasta": "2023-10-29", "eleccion": "Autoridades locales 2023"},
+        {"desde": "2025-11-08", "hasta": "2026-06-21", "eleccion": "Congreso y Presidencia 2026"},
     ],
     "umbral_directa_alto": 500_000_000,
 }
 
 DIRECTA = ("contratación directa", "contratacion directa", "contratación directa (con ofertas)")
+# Régimen especial sin ofertas: contratación directa de entidades con régimen propio (EICE, ESE,
+# universidades...). La Ley de Garantías también las cobija (Circular CCE 006 de 2025).
+REGIMEN_ESPECIAL = ("contratación régimen especial", "contratacion regimen especial")
 MINIMA = ("mínima cuantía", "minima cuantia")
+
+# Objeto vago: si al quitar estas palabras genéricas quedan menos de 3 palabras con contenido,
+# el objeto no dice qué se va a hacer («prestación de servicios de apoyo a la gestión de la entidad»).
+_PALABRAS_GENERICAS = set("""
+prestacion prestar servicio servicios profesional profesionales apoyo apoyar apoyando gestion gestiones entidad
+actividad actividades para de del la las el los en y a al con que se sus su por o u e como segun mediante
+requiera requieran requeridas requeridos requerido necesidad necesidades institucional institucionales
+administrativa administrativo administrativas administrativos area areas dependencia dependencias oficina
+oficinas secretaria despacho municipio municipal departamento departamental alcaldia gobernacion distrito
+distrital desarrollo diferentes demas toda todas todo todos proceso procesos misional misionales
+fortalecimiento fortalecer acompanamiento acompanar asesoria asesorar contratar contratacion persona natural
+juridica idonea idoneo objeto contrato cumplimiento funciones general generales asistencial asistencia tecnica
+tecnico tecnicos operativo operativa calificada calificado especializado especializada brindar realizar
+ejecutar ejecucion labores tareas nivel no
+""".split())
+
+
+def objeto_vago(objeto: str | None) -> bool:
+    palabras = [w for w in db.normalize_text(objeto or "").replace(",", " ").replace(".", " ").split() if len(w) > 2]
+    if len(palabras) < 4:
+        return False  # los objetos muy cortos los cubre la otra condición de R10
+    especificas = {w for w in palabras if w not in _PALABRAS_GENERICAS and not w.isdigit()}
+    return len(especificas) < 3
+
+
+# Excepciones del art. 33 de la Ley 996 de 2005 que se reconocen en la justificación de SECOP.
+_EXCEPCION_GARANTIAS = ("defensa", "seguridad nacional", "reserva", "credito publico", "emprestito",
+                        "emergencia", "desastre", "calamidad", "reconstruccion", "cooperacion", "organismos internacionales")
+_ENTIDAD_SANITARIA = ("HOSPITAL", "E.S.E", "ESE ", " ESE", "EMPRESA SOCIAL DEL ESTADO", "CLINICA", "CLÍNICA",
+                      "CENTRO DE SALUD", "SANITARI", "INSTITUTO NACIONAL DE CANCEROLOGIA", "INSTITUTO NACIONAL DE SALUD")
+
+
+def _es_sanitaria(nombre_entidad: str | None) -> bool:
+    n = f" {(nombre_entidad or '').upper()} "
+    return any(k in n for k in _ENTIDAD_SANITARIA)
 LEVELS = (("critico", 60), ("alto", 35), ("medio", 15), ("bajo", 0))
 
 
@@ -506,13 +571,23 @@ class IrregularityEngine:
         ]
 
     def _check_rule_10(self, conn):
-        return [
-            self._alert(r[0], "R10_OBJETO_GENERICO", "alta", 20, f"Objeto demasiado genérico ('{r[2]}') para un valor de {_money(r[1])}.")
-            for r in self._stream(
-                conn,
-                "SELECT id_contrato, valor_del_contrato, objeto_del_contrato FROM contratos WHERE valor_del_contrato > 10000000 AND objeto_del_contrato IS NOT NULL AND length(trim(objeto_del_contrato)) < 30",
-            )
-        ]
+        out = []
+        for r in self._stream(
+            conn,
+            """SELECT id_contrato, valor_del_contrato, objeto_del_contrato FROM contratos
+               WHERE objeto_del_contrato IS NOT NULL
+                 AND ((valor_del_contrato > 10000000 AND length(trim(objeto_del_contrato)) < 30)
+                      OR (valor_del_contrato > 100000000 AND length(trim(objeto_del_contrato)) < 400))""",
+        ):
+            obj = r["objeto_del_contrato"]
+            if len(obj.strip()) < 30:
+                out.append(self._alert(r[0], "R10_OBJETO_GENERICO", "alta", 20, f"Objeto demasiado genérico ('{obj}') para un valor de {_money(r[1])}."))
+            elif objeto_vago(obj):
+                out.append(self._alert(
+                    r[0], "R10_OBJETO_GENERICO", "media", 10,
+                    f"El objeto no dice qué se va a hacer en concreto ('{obj[:120]}') para un valor de {_money(r[1])}.",
+                ))
+        return out
 
     def _check_rule_11(self, conn):
         ph = ",".join("?" * len(DIRECTA))
@@ -601,10 +676,12 @@ class IrregularityEngine:
             if not df or not dm:
                 continue
             meses = (df - dm).days / 30
+            # No es ilegal contratar con una empresa nueva (puede acreditar la experiencia de sus socios,
+            # Decreto 1082 de 2015 art. 2.2.1.1.1.5.2 num. 2.5): es un indicio para verificar.
             if 0 <= meses < 6:
-                out.append(self._alert(r[0], "R14_EMPRESA_NUEVA", "critica", 30, f"'{r['proveedor_adjudicado']}' fue matriculada {int(meses)} meses antes del contrato ({r['fecha_matricula']})."))
+                out.append(self._alert(r[0], "R14_EMPRESA_NUEVA", "alta", 20, f"'{r['proveedor_adjudicado']}' fue matriculada {int(meses)} meses antes del contrato ({r['fecha_matricula']})."))
             elif 6 <= meses < 12:
-                out.append(self._alert(r[0], "R14_EMPRESA_NUEVA", "alta", 20, f"'{r['proveedor_adjudicado']}' tenía {int(meses)} meses de existencia al firmar ({r['fecha_matricula']})."))
+                out.append(self._alert(r[0], "R14_EMPRESA_NUEVA", "media", 10, f"'{r['proveedor_adjudicado']}' tenía {int(meses)} meses de existencia al firmar ({r['fecha_matricula']})."))
         return out
 
     def _check_rule_15(self, conn):
@@ -617,16 +694,23 @@ class IrregularityEngine:
                       p.fecha_publicacion, p.fecha_cierre, p.numero_oferentes
                FROM contratos c JOIN procesos p ON c.proceso_de_compra = p.proceso_de_compra""",
         ):
+            modalidad = r["modalidad_de_contratacion"]
+            directa = _is_in(modalidad, DIRECTA) or (modalidad or "").strip().lower().startswith(("contratación régimen", "contratacion regimen"))
+            if directa:
+                continue  # sin convocatoria pública no hay ventana ni oferentes que medir
+            minima = _is_in(modalidad, MINIMA)
             dp, dc = _d(r["fecha_publicacion"]), _d(r["fecha_cierre"])
             if dp and dc and dc >= dp:
                 dias = (dc - dp).days
                 if dias < 1:
-                    out.append(self._alert(r[0], "R15_VENTANA_LICITACION_CORTA", "critica", 30, f"Ventana de licitación de {dias} día(s): casi imposible competir."))
-                elif dias <= 3:
-                    out.append(self._alert(r[0], "R15_VENTANA_LICITACION_CORTA", "alta", 20, f"Ventana de licitación muy corta: {dias} día(s)."))
-            competitivo = not _is_in(r["modalidad_de_contratacion"], DIRECTA)
-            if competitivo and r["numero_oferentes"] == 1 and (r["valor_del_contrato"] or 0) > 10000000:
-                out.append(self._alert(r[0], "R15_OFERENTE_UNICO", "alta", 15, f"Un solo oferente en proceso competitivo de {_money(r['valor_del_contrato'])}."))
+                    out.append(self._alert(r[0], "R15_VENTANA_LICITACION_CORTA", "critica" if not minima else "alta", 30 if not minima else 15,
+                                           "El proceso se publicó y cerró el mismo día: casi imposible competir."))
+                elif dias <= 3 and not minima:
+                    # En mínima cuantía la invitación puede durar un día hábil (Decreto 1082, art. 2.2.1.2.1.5.2 num. 3).
+                    out.append(self._alert(r[0], "R15_VENTANA_LICITACION_CORTA", "alta", 20, f"Solo {dias} día(s) para presentar ofertas."))
+            if r["numero_oferentes"] == 1 and (r["valor_del_contrato"] or 0) > 10000000:
+                out.append(self._alert(r[0], "R15_OFERENTE_UNICO", "media", 10,
+                                       f"Un solo oferente en proceso competitivo de {_money(r['valor_del_contrato'])} (la ley lo permite; indica poca competencia)."))
         return out
 
     def _check_rule_16(self, conn):
@@ -664,9 +748,10 @@ class IrregularityEngine:
         ):
             provs = (r["provs"] or "")[:160]
             out.append(self._alert(
-                r[0], "R17_REPRESENTANTE_COMPARTIDO", "alta", 20,
+                r[0], "R17_REPRESENTANTE_COMPARTIDO", "media", 15,
                 f"{r['n_prov']} proveedores distintos comparten representante legal "
-                f"({r['representante_legal_nombre'] or 'mismo documento'}) en esta entidad: {provs}.",
+                f"({r['representante_legal_nombre'] or 'mismo documento'}) en esta entidad: {provs}. "
+                "Verificar si compitieron en los mismos procesos.",
             ))
         return out
 
@@ -702,27 +787,38 @@ class IrregularityEngine:
         periods = self.config.get("ley_garantias", [])
         if not periods:
             return []
-        ph = ",".join("?" * len(DIRECTA))
+        mods = DIRECTA + REGIMEN_ESPECIAL
+        ph = ",".join("?" * len(mods))
         clauses = " OR ".join("(substr(fecha_de_firma,1,10) BETWEEN ? AND ?)" for _ in periods)
-        params: list[Any] = list(DIRECTA)
+        params: list[Any] = list(mods)
         for p in periods:
             params += [p["desde"], p["hasta"]]
         out = []
         for r in self._stream(
             conn,
-            f"""SELECT id_contrato, substr(fecha_de_firma,1,10) f, justificacion_modalidad FROM contratos
+            f"""SELECT id_contrato, substr(fecha_de_firma,1,10) f, justificacion_modalidad, nombre_entidad FROM contratos
                 WHERE lower(modalidad_de_contratacion) IN ({ph}) AND ({clauses})""",
             tuple(params),
         ):
-            just = (r["justificacion_modalidad"] or "").lower()
-            # Excepciones típicas de la Ley 996 (urgencia, interadministrativos, defensa, salud...)
-            if any(k in just for k in ("urgencia", "interadministrativ", "defensa", "emergencia", "salud", "credito publico", "crédito público")):
+            just = db.normalize_text(r["justificacion_modalidad"] or "")
+            # Excepciones del art. 33: defensa y seguridad, crédito público, emergencias educativas,
+            # sanitarias y desastres, reconstrucción, y las entidades sanitarias y hospitalarias.
+            if any(k in just for k in _EXCEPCION_GARANTIAS) or _es_sanitaria(r["nombre_entidad"]):
                 continue
             eleccion = next((p["eleccion"] for p in periods if p["desde"] <= r["f"] <= p["hasta"]), "")
-            out.append(self._alert(
-                r[0], "R19_LEY_GARANTIAS", "media", 10,
-                f"Contratación directa firmada el {r['f']} durante la Ley de Garantías ({eleccion}). Verificar si aplica alguna excepción.",
-            ))
+            base = f"Contratación directa firmada el {r['f']} durante la Ley de Garantías ({eleccion})."
+            if "urgencia" in just:
+                # La urgencia manifiesta solo cabe si atiende emergencias educativas, sanitarias o desastres.
+                out.append(self._alert(r[0], "R19_LEY_GARANTIAS", "baja", 5,
+                                       base + " Se invocó urgencia manifiesta: solo está exceptuada si atiende una emergencia educativa, sanitaria o un desastre."))
+            elif "salud" in just:
+                out.append(self._alert(r[0], "R19_LEY_GARANTIAS", "baja", 5,
+                                       base + " Es de salud: verificar si atiende una emergencia sanitaria (excepción del art. 33)."))
+            elif "interadministrativ" in just:
+                out.append(self._alert(r[0], "R19_LEY_GARANTIAS", "media", 10,
+                                       base + " Los contratos y convenios interadministrativos también están cobijados por la prohibición."))
+            else:
+                out.append(self._alert(r[0], "R19_LEY_GARANTIAS", "media", 10, base + " No se ve una excepción del art. 33 de la Ley 996 de 2005."))
         return out
 
     def _check_rule_20(self, conn):
@@ -765,6 +861,109 @@ class IrregularityEngine:
         flush()
         return list(out.values())
 
+    def _check_rule_21(self, conn):
+        """Contratista o representante legal con destitución o inhabilidad en el SIRI (registros.py)."""
+        if not self._table_exists(conn, "reg_siri"):
+            return []
+        out = []
+        for r in self._stream(
+            conn,
+            """SELECT c.id_contrato, substr(c.fecha_de_firma,1,10) f, c.proveedor_adjudicado, quien, s.sancion, s.desde, s.hasta,
+                      s.destitucion, s.entidad
+               FROM (SELECT id_contrato, fecha_de_firma, proveedor_adjudicado, documento_proveedor AS doc, 'el contratista' AS quien
+                     FROM contratos WHERE documento_proveedor IS NOT NULL AND length(documento_proveedor) BETWEEN 5 AND 10
+                       AND (lower(tipo_doc_proveedor) LIKE '%c%dula%' OR tipo_doc_proveedor = 'CC')
+                     UNION ALL
+                     SELECT id_contrato, fecha_de_firma, proveedor_adjudicado, representante_legal_id, 'el representante legal'
+                     FROM contratos WHERE representante_legal_id IS NOT NULL AND length(representante_legal_id) BETWEEN 5 AND 10
+                       AND representante_legal_id != COALESCE(documento_proveedor, '')) c
+               JOIN reg_siri s ON s.documento = c.doc
+               WHERE c.fecha_de_firma IS NOT NULL""",
+        ):
+            f = r["f"]
+            # Destitución: inhabilita para contratar 5 años desde la ejecutoria (Ley 80, art. 8 num. 1 lit. d).
+            d0 = _d(r["desde"])
+            fin_destitucion = (d0 + timedelta(days=round(5 * 365.25))).isoformat() if r["destitucion"] and d0 else None
+            vigente = bool(r["desde"]) and r["desde"] <= f and ((r["hasta"] and f <= r["hasta"]) or (fin_destitucion and f <= fin_destitucion))
+            if not vigente:
+                continue
+            por_destitucion = bool(fin_destitucion and f <= fin_destitucion)
+            contratista = r["quien"] == "el contratista"
+            if por_destitucion and contratista:
+                sev, score = "alta", 25
+                nota = "La destitución inhabilita para contratar con el Estado por 5 años (Ley 80, art. 8 num. 1 lit. d)."
+            elif por_destitucion:
+                sev, score = "media", 15
+                nota = ("La inhabilidad por destitución es de la persona: verificar si la empresa quedó afectada "
+                        "o si esa persona actuó en el proceso.")
+            else:
+                sev, score = "media", 10
+                nota = f"Inhabilidad vigente hasta {r['hasta']}: verificar si alcanza la celebración de contratos."
+            out.append(self._alert(
+                r["id_contrato"], "R21_SANCIONADO_DESTITUCION", sev, score,
+                f"El documento de {r['quien']} de '{r['proveedor_adjudicado']}' coincide con una sanción del SIRI de la "
+                f"Procuraduría: {r['sancion']} con efectos desde {r['desde']}. {nota} Confirmar identidad y vigencia.",
+            ))
+        return out
+
+    def _check_rule_22(self, conn):
+        """Multas y sanciones contractuales publicadas en SECOP en los 3 años previos (Ley 1474, art. 90)."""
+        if not self._table_exists(conn, "reg_multas"):
+            return []
+        out = []
+        for r in self._stream(
+            conn,
+            """SELECT c.id_contrato, c.proveedor_adjudicado, COUNT(DISTINCT m.resolucion) n, MIN(m.fecha) primera, MAX(m.fecha) ultima
+               FROM contratos c JOIN reg_multas m ON m.documento = CASE
+                    WHEN length(c.documento_proveedor) = 10 AND substr(c.documento_proveedor, 1, 1) IN ('8', '9')
+                    THEN substr(c.documento_proveedor, 1, 9) ELSE c.documento_proveedor END
+               WHERE c.fecha_de_firma IS NOT NULL AND m.fecha < substr(c.fecha_de_firma,1,10)
+                 AND m.fecha >= date(substr(c.fecha_de_firma,1,10), '-3 years')
+               GROUP BY c.id_contrato HAVING n >= 2""",
+        ):
+            sev, score = ("alta", 20) if r["n"] >= 5 else ("media", 10)
+            nota = (" Con 5 o más multas en 3 años la ley lo inhabilita por 3 años: verificar en el RUP."
+                    if r["n"] >= 5 else " Verificar en el RUP si alguna fue declaratoria de incumplimiento.")
+            out.append(self._alert(
+                r["id_contrato"], "R22_MULTAS_REITERADAS", sev, score,
+                f"'{r['proveedor_adjudicado']}' tiene {r['n']} multas o sanciones publicadas en SECOP entre {r['primera']} y {r['ultima']}." + nota,
+            ))
+        return out
+
+    def _check_rule_23(self, conn):
+        """Convenios interadministrativos con recursos de entidades territoriales en los 4 meses previos a elecciones."""
+        periods = self.config.get("ley_garantias_convenios", [])
+        if not periods:
+            return []
+        clauses = " OR ".join("(substr(fecha_de_firma,1,10) BETWEEN ? AND ?)" for _ in periods)
+        params: list[Any] = []
+        for p in periods:
+            params += [p["desde"], p["hasta"]]
+        out = []
+        for r in self._stream(
+            conn,
+            f"""SELECT id_contrato, substr(fecha_de_firma,1,10) f, nombre_entidad, orden_entidad, justificacion_modalidad,
+                       valor_del_contrato
+                FROM contratos
+                WHERE lower(COALESCE(justificacion_modalidad,'')) LIKE '%interadministrativ%'
+                  AND COALESCE(valor_del_contrato, 0) > 0 AND ({clauses})""",
+            tuple(params),
+        ):
+            just = db.normalize_text(r["justificacion_modalidad"])
+            if "valor cero" in just:
+                continue  # sin ejecución de recursos no aplica la prohibición
+            orden = db.normalize_text(r["orden_entidad"] or "")
+            territorial = orden.startswith("territorial") if orden else legal.es_territorial(r["nombre_entidad"])
+            if not territorial:
+                continue
+            eleccion = next((p["eleccion"] for p in periods if p["desde"] <= r["f"] <= p["hasta"]), "")
+            out.append(self._alert(
+                r["id_contrato"], "R23_CONVENIO_PERIODO_ELECTORAL", "media", 15,
+                f"Entidad territorial celebró un contrato o convenio interadministrativo por {_money(r['valor_del_contrato'])} "
+                f"el {r['f']}, dentro de los 4 meses previos a las elecciones ({eleccion}).",
+            ))
+        return out
+
     # -- orquestación ------------------------------------------------------
 
     def rule_checks(self) -> list[tuple[str, Callable]]:
@@ -779,6 +978,8 @@ class IrregularityEngine:
             ("R15_VENTANA_LICITACION_CORTA", self._check_rule_15), ("R16_PAGO_EXCEDE_VALOR", self._check_rule_16),
             ("R17_REPRESENTANTE_COMPARTIDO", self._check_rule_17), ("R18_CONTRATOS_SIMULTANEOS", self._check_rule_18),
             ("R19_LEY_GARANTIAS", self._check_rule_19), ("R20_OBJETO_REPETIDO", self._check_rule_20),
+            ("R21_SANCIONADO_DESTITUCION", self._check_rule_21), ("R22_MULTAS_REITERADAS", self._check_rule_22),
+            ("R23_CONVENIO_PERIODO_ELECTORAL", self._check_rule_23),
         ]
         return [(rid, fn) for rid, fn in mapping if self._rule_enabled(rid)]
 

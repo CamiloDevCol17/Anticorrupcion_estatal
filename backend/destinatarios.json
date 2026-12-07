@@ -4,7 +4,9 @@
     "procuraduria": {
       "nombre": "Procuraduría General de la Nación",
       "para_que": "Faltas disciplinarias de los servidores públicos en la contratación: saltarse la modalidad de selección, planeación deficiente, supervisión que no supervisa, prórrogas y adiciones sin soporte.",
-      "correos": ["quejas@procuraduria.gov.co"],
+      "correos": [
+        "quejas@procuraduria.gov.co"
+      ],
       "web": "https://www.procuraduria.gov.co",
       "telefonos": "Línea gratuita 018000 940 808 · 142",
       "anonimo": "Recibe quejas anónimas; para tramitarlas exige datos concretos y pruebas, que van en el PDF."
@@ -12,7 +14,9 @@
     "contraloria": {
       "nombre": "Contraloría General de la República",
       "para_que": "Posible pérdida o mal uso de recursos públicos: sobrecostos, pagos sin soporte, adiciones injustificadas, servicios pagados y no prestados.",
-      "correos": ["cgr@contraloria.gov.co"],
+      "correos": [
+        "cgr@contraloria.gov.co"
+      ],
       "web": "https://www.contraloria.gov.co",
       "telefonos": "(601) 518 7000",
       "anonimo": "Puedes enviar la denuncia sin identificarte; aporta los hechos y pruebas concretas."
@@ -20,10 +24,21 @@
     "fiscalia": {
       "nombre": "Fiscalía General de la Nación",
       "para_que": "Posibles delitos contra la administración pública (contrato sin cumplimiento de requisitos legales, interés indebido, peculado). Úsala cuando haya indicios serios.",
-      "correos": ["denunciaanonima@fiscalia.gov.co", "hechoscorrupcion@fiscalia.gov.co"],
+      "correos": [
+        "denunciaanonima@fiscalia.gov.co",
+        "hechoscorrupcion@fiscalia.gov.co"
+      ],
       "web": "https://www.fiscalia.gov.co",
       "telefonos": "Línea 122",
       "anonimo": "Tiene correo para denuncias anónimas. Los escritos anónimos sin datos concretos se archivan: por eso el PDF trae citas, archivos y páginas."
+    },
+    "sic": {
+      "nombre": "Superintendencia de Industria y Comercio",
+      "para_que": "Posible colusión entre oferentes en procesos de contratación pública (prácticas restrictivas de la competencia).",
+      "correos": [],
+      "web": "https://www.sic.gov.co",
+      "telefonos": "",
+      "anonimo": "Usa el canal de denuncias de protección de la competencia de su sitio web; confirma allí si acepta denuncias anónimas."
     },
     "transparencia": {
       "nombre": "Secretaría de Transparencia de la Presidencia",

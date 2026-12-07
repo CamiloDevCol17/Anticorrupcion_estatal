@@ -369,7 +369,7 @@ def guia(cases: list[dict[str, Any]]) -> bytes:
         "La personería municipal puede orientarte gratuitamente.",
     ])
     d.p("Dónde radicar", bold=True)
-    for k in ("entidad", "contraloria", "procuraduria", "fiscalia", "transparencia"):
+    for k in ("entidad", "contraloria", "procuraduria", "sic", "fiscalia", "transparencia"):
         a = AUTORIDADES[k]
         d.mixed([(f"{a['nombre']}: ", True), (f"{a['para_que']} Canal: {a['canal']}", False)])
     d.p("Casos", bold=True)

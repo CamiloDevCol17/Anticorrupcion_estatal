@@ -273,6 +273,7 @@ const DOC_LABEL = {
   peticion_entidad: "1 · Petición a la entidad",
   solicitud_contraloria: "Solicitud a Contraloría",
   solicitud_procuraduria: "Queja a Procuraduría",
+  solicitud_sic: "Queja a la SIC (colusión)",
   solicitud_fiscalia: "Denuncia a Fiscalía",
   solicitud_transparencia: "Reporte a Sec. Transparencia",
 };
@@ -1187,6 +1188,7 @@ async function openAlerts(id) {
         <div><dt>Modalidad</dt><dd>${escapeHtml(c.modalidad_de_contratacion)}</dd></div>
         <div style="grid-column:1/-1"><dt>Objeto</dt><dd>${escapeHtml(c.objeto_del_contrato || "—")}</dd></div>
       </dl>
+      <section class="expediente" data-expediente="${escapeHtml(id)}"><p class="modal__ctx">Consultando el expediente en SECOP II…</p></section>
       ${prov}${rues}
       <div class="rev-cta">
         <button class="btn btn--primary btn--small" data-revisar="${escapeHtml(id)}" type="button">Revisión automática de documentos</button>
@@ -1203,6 +1205,7 @@ async function openAlerts(id) {
             <span class="alert-card__score">+${a.score} pts</span>
           </div>
           <p class="alert-card__desc">${escapeHtml(a.description)}</p>
+          ${a.norma ? `<p class="alert-card__norma">${escapeHtml(a.norma)}</p>` : ""}
         </div>`
               )
               .join("")
@@ -1210,8 +1213,94 @@ async function openAlerts(id) {
       }
       <p class="modal__ctx">Las alertas son patrones estadísticos que ameritan verificación humana; no constituyen una acusación.</p>
       <div data-denuncia="${escapeHtml(id)}"></div>`;
+    cargarExpediente(id);
   } catch (err) {
     body.innerHTML = `<p class="modal__ctx">No se pudo cargar: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+// ---------------------------------------------------------------------
+// Expediente en vivo (línea de tiempo y señales de SECOP II)
+// ---------------------------------------------------------------------
+
+const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+function fechaCorta(iso) {
+  const [y, m, d] = String(iso || "").slice(0, 10).split("-").map(Number);
+  return y && m && d ? `${d} ${MESES_CORTOS[m - 1]} ${y}` : "—";
+}
+
+function diasTexto(n) {
+  if (n == null) return "";
+  if (n === 0) return " · el mismo día";
+  return ` · ${n} día${n === 1 ? "" : "s"} después`;
+}
+
+function htmlExpediente(x) {
+  const lineas = (x.linea_tiempo || [])
+    .map(
+      (e) => `
+      <li class="timeline__item${e.futuro ? " is-futuro" : ""}${e.alerta ? " is-alerta" : ""}">
+        <span class="timeline__punto" aria-hidden="true"></span>
+        <span class="timeline__evento">${escapeHtml(e.evento)}${e.detalle ? ` <small>${escapeHtml(e.detalle)}</small>` : ""}</span>
+        <span class="timeline__fecha">${fechaCorta(e.fecha)}${diasTexto(e.dias_desde_anterior)}</span>
+      </li>`
+    )
+    .join("");
+  const senales = (x.senales || [])
+    .map(
+      (s) => `
+      <div class="senal senal--${escapeHtml(s.severidad)}">
+        <p class="senal__titulo">${escapeHtml(s.titulo)}</p>
+        <p class="senal__detalle">${escapeHtml(s.detalle)}</p>
+        <p class="senal__explica">${escapeHtml(s.explicacion)}</p>
+        ${s.normas && s.normas.length ? `<p class="alert-card__norma">${s.normas.map(escapeHtml).join("<br>")}</p>` : ""}
+      </div>`
+    )
+    .join("");
+  const ant = x.antecedentes || {};
+  const siri = (ant.siri || [])
+    .map((r) => `<li>SIRI ${escapeHtml(r.numero_siri)}${r.de ? ` (${escapeHtml(r.de)})` : ""}: ${escapeHtml(r.sancion)} desde ${fechaCorta(r.desde)}${r.hasta ? ` hasta ${fechaCorta(r.hasta)}` : ""} · ${escapeHtml(r.entidad || "")}</li>`)
+    .join("");
+  const multas = (ant.multas || [])
+    .map((r) => `<li>Multa o sanción ${escapeHtml(r.resolucion)} · ${escapeHtml(r.entidad || "")} · ${fechaCorta(r.fecha)}${r.valor ? ` · ${fmtCOP(r.valor)}` : ""}</li>`)
+    .join("");
+  const antecedentes =
+    siri || multas
+      ? `<p class="expediente__titulo">Antecedentes del contratista</p>
+         <ul class="expediente__lista">${siri}${multas}</ul>
+         <p class="modal__ctx">Coincidencia por número de documento en registros públicos: confirma que sea la misma persona y que la sanción siga vigente antes de afirmar nada.</p>`
+      : "";
+  const errores = Object.keys(x.errores || {}).length
+    ? `<p class="modal__ctx">No respondieron algunas fuentes de SECOP II (${Object.keys(x.errores).map(escapeHtml).join(", ")}); lo demás está completo.</p>`
+    : "";
+  const cuando = x.actualizado ? `consultado el ${fmtDate(x.actualizado)}${x.en_cache ? " (copia guardada)" : ""}` : "";
+  return `
+    <div class="expediente__cabecera">
+      <p class="expediente__titulo">Línea de tiempo</p>
+      <button class="btn btn--small" type="button" data-refrescar-expediente="${escapeHtml(x.id_contrato)}">Actualizar</button>
+    </div>
+    ${lineas ? `<ol class="timeline">${lineas}</ol>` : `<p class="modal__ctx">SECOP II no tiene fechas del proceso para este contrato.</p>`}
+    ${senales ? `<p class="expediente__titulo">Señales para revisar</p>${senales}` : `<p class="modal__ctx">El expediente de SECOP II no muestra señales adicionales.</p>`}
+    ${antecedentes}${errores}
+    ${x.aviso ? `<p class="modal__ctx">${escapeHtml(x.aviso)}</p>` : ""}
+    <p class="modal__ctx">Fuente: datos abiertos de SECOP II (procesos, garantías, ejecución, modificaciones y suspensiones), ${cuando}. Las señales son indicios para verificar, no acusaciones.</p>`;
+}
+
+async function cargarExpediente(id, refrescar = false) {
+  const caja = document.querySelector(`#modal-body [data-expediente="${CSS.escape(id)}"]`);
+  if (!caja) return;
+  if (refrescar) caja.innerHTML = `<p class="modal__ctx">Consultando el expediente en SECOP II…</p>`;
+  try {
+    const x = await apiGet(`/api/contratos/${encodeURIComponent(id)}/expediente${refrescar ? "?refrescar=true" : ""}`);
+    const destino = document.querySelector(`#modal-body [data-expediente="${CSS.escape(id)}"]`);
+    if (!destino) return; // el usuario ya cerró o cambió de contrato
+    destino.innerHTML = x.encontrado
+      ? htmlExpediente(x)
+      : `<p class="modal__ctx">Este contrato no aparece en los datos abiertos de SECOP II (puede ser de SECOP I o de un archivo importado).</p>`;
+  } catch (err) {
+    caja.innerHTML = `<p class="modal__ctx">No se pudo consultar el expediente en SECOP II: ${escapeHtml(err.message)}.
+      <button class="btn btn--small" type="button" data-refrescar-expediente="${escapeHtml(id)}">Reintentar</button></p>`;
   }
 }
 
@@ -1451,6 +1540,11 @@ function wireEvents() {
     const foto = e.target.closest("[data-captura]");
     if (foto) {
       verCaptura(foto);
+      return;
+    }
+    const refrescarExp = e.target.closest("[data-refrescar-expediente]");
+    if (refrescarExp) {
+      cargarExpediente(refrescarExp.dataset.refrescarExpediente, true);
       return;
     }
     const aDenuncia = e.target.closest("[data-ir-denuncia]");

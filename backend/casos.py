@@ -24,7 +24,11 @@ from irregularity_engine import RULES
 from legal import AUTORIDADES, DOCUMENTOS_BASE, LEGAL, SOLIDEZ_ORDEN, contraloria_sugerida
 
 STRONG_RULES = [r for r, v in LEGAL.items() if v["solidez"] == "fuerte"]
-AUTORIDAD_ORDEN = ["entidad", "contraloria", "procuraduria", "fiscalia"]
+# Reglas que abren un caso aunque su evidencia sea «media»: señalan una prohibición legal concreta que
+# amerita un derecho de petición (fraccionamiento, posible colusión, sanciones del contratista, Ley de Garantías).
+CASE_RULES = STRONG_RULES + ["R1_FRACCIONAMIENTO", "R17_REPRESENTANTE_COMPARTIDO", "R21_SANCIONADO_DESTITUCION",
+                             "R22_MULTAS_REITERADAS", "R23_CONVENIO_PERIODO_ELECTORAL"]
+AUTORIDAD_ORDEN = ["entidad", "contraloria", "procuraduria", "sic", "fiscalia"]
 # id de caso -> (entidad, proveedor_key), para abrir un caso sin recalcular todos
 _KEYS: dict[str, tuple[str | None, str]] = {}
 
@@ -89,13 +93,13 @@ _CONTRACT_COLS = """c.id_contrato, c.nombre_entidad, c.nit_entidad, c.departamen
 
 
 def _candidate_rows(conn: sqlite3.Connection, where_sql: str, params: list[Any], extra: str | None = None, extra_params: tuple = ()) -> list[sqlite3.Row]:
-    strong = " OR ".join("(',' || rs.rules || ',') LIKE ?" for _ in STRONG_RULES)
+    strong = " OR ".join("(',' || rs.rules || ',') LIKE ?" for _ in CASE_RULES)
     cond = f"(rs.risk_level IN ('alto','critico') OR {strong})"
     conds = [where_sql[len("WHERE "):]] if where_sql else []
     conds.append(cond)
     if extra:
         conds.append(extra)
-    all_params = list(params) + [f"%,{r},%" for r in STRONG_RULES] + list(extra_params)
+    all_params = list(params) + [f"%,{r},%" for r in CASE_RULES] + list(extra_params)
     return conn.execute(
         f"""SELECT {_CONTRACT_COLS}
             FROM risk_scores rs JOIN contratos c ON c.id_contrato = rs.id_contrato

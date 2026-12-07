@@ -36,20 +36,24 @@ SECOP_PROCESOS_API = "https://www.datos.gov.co/resource/p6dx-8zbt.json"
 PAGE_SIZE = 5000  # Max allowed by Socrata
 
 FIELD_MAP = {
-    # Socrata field → our column name
-    'proceso_de_compra': 'proceso_de_compra',
-    'nombre_entidad': 'nombre_entidad',
-    'departamento': 'departamento',
-    'ciudad_municipio': 'municipio',
+    # Campo de p6dx-8zbt → columna local (verificado contra /api/views/p6dx-8zbt.json, dic. 2026)
+    'id_del_portafolio': 'proceso_de_compra',         # = proceso_de_compra de los contratos
+    'entidad': 'nombre_entidad',
+    'departamento_entidad': 'departamento',
+    'ciudad_entidad': 'municipio',
     'modalidad_de_contratacion': 'modalidad',
-    'estado_proceso': 'estado_proceso',
-    'cuant_a_a_contratar': 'cuantia',
-    'fecha_de_publicacion_del': 'fecha_publicacion',   # Publicacion del proceso
-    'fecha_limite_de_recepcion': 'fecha_cierre',        # Fecha limite ofertas
-    'numero_de_oferentes': 'numero_oferentes',
+    'estado_del_procedimiento': 'estado_proceso',
+    'precio_base': 'cuantia',
+    'fecha_de_publicacion_del': 'fecha_publicacion',  # publicación de la fase que recibe ofertas
+    'fecha_de_recepcion_de': 'fecha_cierre',          # fecha límite de recepción de ofertas
+    'proveedores_unicos_con': 'numero_oferentes',     # proveedores únicos con respuesta
+    'visualizaciones_del': 'visualizaciones',
+    'fecha_adjudicacion': 'fecha_adjudicacion',
+    'adjudicado': 'adjudicado',
     'tipo_de_contrato': 'tipo_contrato',
-    'codigo_proceso': 'codigo_proceso',
+    'id_del_proceso': 'codigo_proceso',
 }
+EXTRA_COLUMNS = {"visualizaciones": "INTEGER", "fecha_adjudicacion": "TEXT", "adjudicado": "INTEGER"}
 
 # ---------------------------------------------------------------------------
 # DB Setup
@@ -81,6 +85,10 @@ def ensure_table():
         )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_proc_compra ON procesos(proceso_de_compra)")
+        existentes = {r[1] for r in conn.execute("PRAGMA table_info(procesos)")}
+        for col, typ in EXTRA_COLUMNS.items():
+            if col not in existentes:
+                conn.execute(f"ALTER TABLE procesos ADD COLUMN {col} {typ}")
         conn.commit()
         print("✅ Tabla 'procesos' lista.")
 
@@ -133,24 +141,28 @@ def parse_record(rec: dict) -> dict | None:
         except:
             row['cuantia'] = None
         
-        # Fechas clave para R15 - publication date and closing date
-        # In SECOP II Procesos: fecha_de_publicacion_del is published, fecha_de_ultima_publicaci is updated
-        # The "cierre" (closing) is not a direct field, but we can estimate from duracion + fecha_publicacion
+        # Fechas para R15: publicación de esta fase y fecha límite de recepción de ofertas.
+        # (Antes se usaba fecha_de_publicacion_fase_3, que es OTRA fecha de publicación y daba ventanas de 0 días.)
         row['fecha_publicacion'] = rec.get('fecha_de_publicacion_del', '')
-        # fecha_de_publicacion_fase_3 is often the offer deadline (fase 3 = presentación de oferta)
-        row['fecha_cierre'] = rec.get('fecha_de_publicacion_fase_3', rec.get('fecha_de_ultima_publicaci', ''))
-        
-        # Normalize ISO dates
-        for df in ('fecha_publicacion', 'fecha_cierre'):
+        row['fecha_cierre'] = rec.get('fecha_de_recepcion_de') or rec.get('fecha_de_apertura_de_respuesta') or ''
+        row['fecha_adjudicacion'] = rec.get('fecha_adjudicacion') or ''
+        for df in ('fecha_publicacion', 'fecha_cierre', 'fecha_adjudicacion'):
             if row[df] and 'T' in str(row[df]):
                 row[df] = str(row[df]).split('T')[0]
-        
-        # Número de oferentes (conteo_de_respuestas_a_ofertas)
-        oferentes_raw = rec.get('conteo_de_respuestas_a_ofertas', rec.get('respuestas_al_procedimiento', None))
-        try:
-            row['numero_oferentes'] = int(float(str(oferentes_raw))) if oferentes_raw is not None else None
-        except:
-            row['numero_oferentes'] = None
+
+        def entero(*claves):
+            for k in claves:
+                try:
+                    if rec.get(k) not in (None, ''):
+                        return int(float(str(rec[k])))
+                except ValueError:
+                    continue
+            return None
+
+        # Oferentes: proveedores únicos con respuesta (conteo_de_respuestas_a_ofertas suele venir en 0).
+        row['numero_oferentes'] = entero('proveedores_unicos_con', 'respuestas_al_procedimiento')
+        row['visualizaciones'] = entero('visualizaciones_del')
+        row['adjudicado'] = 1 if str(rec.get('adjudicado', '')).strip().lower() in ('si', 'sí') else 0
         
         row['tipo_contrato'] = rec.get('tipo_de_contrato', '')
         row['codigo_proceso'] = rec.get('id_del_proceso', '')
@@ -212,15 +224,27 @@ def ingest(limit_total=None, resume=False):
         
         if rows:
             with get_connection() as conn:
+                # Un portafolio tiene una fila por fase; se conserva la fase adjudicada (o la última).
                 conn.executemany("""
-                    INSERT OR REPLACE INTO procesos
+                    INSERT INTO procesos
                         (proceso_de_compra, nombre_entidad, departamento, municipio,
                          modalidad, estado_proceso, cuantia, fecha_publicacion,
-                         fecha_cierre, numero_oferentes, tipo_contrato, codigo_proceso)
+                         fecha_cierre, numero_oferentes, tipo_contrato, codigo_proceso,
+                         visualizaciones, fecha_adjudicacion, adjudicado)
                     VALUES
                         (:proceso_de_compra, :nombre_entidad, :departamento, :municipio,
                          :modalidad, :estado_proceso, :cuantia, :fecha_publicacion,
-                         :fecha_cierre, :numero_oferentes, :tipo_contrato, :codigo_proceso)
+                         :fecha_cierre, :numero_oferentes, :tipo_contrato, :codigo_proceso,
+                         :visualizaciones, :fecha_adjudicacion, :adjudicado)
+                    ON CONFLICT(proceso_de_compra) DO UPDATE SET
+                        nombre_entidad=excluded.nombre_entidad, departamento=excluded.departamento,
+                        municipio=excluded.municipio, modalidad=excluded.modalidad,
+                        estado_proceso=excluded.estado_proceso, cuantia=excluded.cuantia,
+                        fecha_publicacion=excluded.fecha_publicacion, fecha_cierre=excluded.fecha_cierre,
+                        numero_oferentes=excluded.numero_oferentes, tipo_contrato=excluded.tipo_contrato,
+                        codigo_proceso=excluded.codigo_proceso, visualizaciones=excluded.visualizaciones,
+                        fecha_adjudicacion=excluded.fecha_adjudicacion, adjudicado=excluded.adjudicado
+                    WHERE excluded.adjudicado >= COALESCE(procesos.adjudicado, 0)
                 """, rows)
                 conn.commit()
         

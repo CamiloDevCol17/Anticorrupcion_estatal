@@ -481,6 +481,11 @@ _SOPORTE = re.compile(r"registro fotografico|fotografia|evidencia|soporte|anexo|
                       r"medicion|cantidades|bitacora|planilla de asistencia|informe tecnico|muestra|ensayo|pruebas de laboratorio")
 
 
+# 1.000.000 de SMMLV con un salario conservador (2024): por encima, el Decreto 1082 de 2015
+# (art. 2.2.1.2.3.1.12) admite garantías de cumplimiento menores al 10 %.
+_UMBRAL_GARANTIA_ESCALONADA = 1_000_000 * 1_300_000
+
+
 def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, Any]:
     """Corre todas las verificaciones y devuelve hallazgos, faltantes y resumen."""
     for d in docs:
@@ -545,10 +550,14 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
                 adiciones += v
                 evid.append(t.cita(a, b))
         if adiciones > valor * 0.5:
+            especial = "regimen especial" in norm(contrato.get("modalidad_de_contratacion") or "")
             hallazgos.append(_h(
-                "ADICIONES_MAYORES_50", "Adiciones por más del 50 % del valor inicial", "alta",
+                "ADICIONES_MAYORES_50", "Adiciones por más del 50 % del valor inicial", "media" if especial else "alta",
                 f"Las modificaciones suman adiciones por {_money(adiciones)}, el {adiciones / valor:.0%} del valor registrado "
-                f"({_money(valor)}). La ley prohíbe adicionar más del 50 % del valor inicial.",
+                f"({_money(valor)}). La ley prohíbe adicionar más del 50 % del valor inicial, expresado en salarios mínimos"
+                + (". Esta entidad contrata por régimen especial: el límite de la Ley 80 no le aplica directamente; "
+                   "revisa lo que diga su manual de contratación." if especial else
+                   ". Si el valor registrado ya incluye adiciones, el porcentaje real sobre el valor inicial es mayor."),
                 evid, "Ley 80 de 1993, art. 40 parágrafo.",
                 "Remitan todas las adiciones con su justificación técnica, el CDP de cada una y el valor inicial del contrato."))
     if len(mods) >= 2:
@@ -577,11 +586,11 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
     for t in por_tipo.get("pliego", []) + por_tipo.get("estudios_previos", []) + por_tipo.get("contrato", []) + por_tipo.get("garantia", []):
         for m in re.finditer(r"(amparo\s+de\s+)?cumplimiento[^.%]{0,120}?(\d{1,2}(?:[\.,]\d+)?)\s*%\s*(del\s+valor|de\s+el\s+valor|del\s+contrato)", t.n):
             pct = float(m.group(2).replace(",", "."))
-            if pct < 10:
+            if pct < 10 and not (valor and valor > _UMBRAL_GARANTIA_ESCALONADA):
                 hallazgos.append(_h(
                     "GARANTIA_INSUFICIENTE", "Garantía de cumplimiento por debajo del 10 %", "media",
                     f"«{t.doc['nombre']}» fija el amparo de cumplimiento en {pct:g} % del valor del contrato; la norma exige "
-                    "al menos el 10 %.",
+                    "al menos el 10 % (solo los contratos de más de 1.000.000 de salarios mínimos admiten porcentajes menores).",
                     [t.cita(m.start(), m.end())], "Decreto 1082 de 2015, art. 2.2.1.2.3.1.12.",
                     "Remitan la garantía única aprobada (póliza) y el acta de aprobación."))
                 break
@@ -625,13 +634,17 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
             if int(m.group(1)) >= 100:
                 req_ev.append(t.cita(m.start(), m.end(), 60))
         for m in re.finditer(r"(domicilio|sede|oficina|establecimiento\s+de\s+comercio)[^.]{0,60}?(en\s+el|en\s+la|dentro\s+del)\s+(municipio|ciudad|departamento|distrito)", t.n):
+            if "mipyme" in t.n[max(0, m.start() - 300): m.end() + 300]:
+                continue  # limitar a Mipyme del lugar de ejecución es legal (Decreto 1082 de 2015, art. 2.2.1.2.4.2.3)
             req_ev.append(t.cita(m.start(), m.end(), 80))
     if req_ev:
         hallazgos.append(_h(
             "REQUISITOS_RESTRICTIVOS", "Requisitos que podrían restringir la competencia", "media",
             "Se encontraron exigencias altas de experiencia, indicadores financieros o domicilio. Si no guardan proporción "
-            "con el valor y la complejidad del contrato, pueden limitar la competencia y estar hechas a la medida de un oferente.",
-            req_ev, "Ley 1150 de 2007, art. 5; Decreto 1082 de 2015, art. 2.2.1.1.1.6.2 (requisitos «adecuados y proporcionales»).",
+            "con el valor y la complejidad del contrato, pueden limitar la competencia y estar hechas a la medida de un oferente. "
+            "Exigir domicilio local solo es válido cuando la convocatoria se limita a Mipyme del lugar de ejecución.",
+            req_ev, "Ley 1150 de 2007, art. 5 num. 1 (requisitos habilitantes «adecuados y proporcionales» a la naturaleza y "
+            "el valor del contrato); Decreto 1082 de 2015, art. 2.2.1.2.4.2.3 (limitación territorial solo para Mipyme).",
             "¿Qué análisis justificó cada requisito habilitante (experiencia, indicadores financieros, domicilio)? Remitan el análisis del sector."))
 
     # 8. Proponente único y rechazos
@@ -640,9 +653,11 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
         if m:
             hallazgos.append(_h(
                 "PROPONENTE_UNICO", "Solo se presentó una oferta", "media",
-                "Un proceso con un único proponente no tuvo competencia real. Es necesario verificar si los requisitos o los "
-                "plazos desestimularon la participación de otros interesados.",
-                [t.cita(m.start(), m.end())], "Ley 80 de 1993, art. 24 y 30; Ley 1150 de 2007, art. 5.",
+                "La ley permite adjudicar con una sola oferta si cumple el pliego, pero un proceso con un único proponente no "
+                "tuvo competencia real. Es necesario verificar si los requisitos o los plazos desestimularon la participación "
+                "de otros interesados.",
+                [t.cita(m.start(), m.end())], "Decreto 1082 de 2015, art. 2.2.1.1.2.2.6 (adjudicación con oferta única); "
+                "Ley 1150 de 2007, art. 5 num. 1; Ley 80 de 1993, art. 24.",
                 "¿Cuántos interesados descargaron el pliego o hicieron observaciones, y por qué solo hubo una oferta?"))
             break
     for t in por_tipo.get("evaluacion", []):
@@ -766,7 +781,7 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
             "DOCUMENTOS_FALTANTES", "Documentos que deberían existir y no están entre los revisados", "media" if criticos & set(faltantes) else "baja",
             "Según la modalidad del contrato deberían existir estos documentos: " + "; ".join(faltantes) + ". Si tampoco están "
             "publicados en SECOP II, la entidad pudo incumplir el deber de publicidad, y deben requerirse a la entidad.",
-            [], "Decreto 1082 de 2015, art. 2.2.1.1.1.7.1 (publicar en SECOP dentro de los 3 días siguientes a su expedición); Ley 1712 de 2014, art. 9 lit. e.",
+            [], "Decreto 1082 de 2015, art. 2.2.1.1.1.7.1 (publicar en SECOP dentro de los 3 días siguientes a su expedición); Ley 1712 de 2014, art. 9 lit. e) y art. 10.",
             "Remitan copia de: " + "; ".join(faltantes) + ", e indiquen la fecha en que se publicaron en SECOP II."))
 
     orden = {"alta": 0, "media": 1, "baja": 2}

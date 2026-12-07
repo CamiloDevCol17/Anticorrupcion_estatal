@@ -489,7 +489,9 @@ def test_seguimiento_y_descartar(client):
 
 def test_revision_alimenta_la_peticion(client):
     """Los hallazgos de la revisión documental entran como hechos y preguntas en la petición."""
-    caso = client.get("/api/casos", params={"estado": "todos", "limit": 3}).json()[2]
+    # Un caso de un solo contrato que valga más que el presupuesto oficial ($100 millones) de los documentos de prueba
+    caso = next(c for c in client.get("/api/casos", params={"estado": "todos", "limit": 50}).json()
+                if c["num_contratos"] == 1 and c["valor_total"] > 100_000_000)
     idc = caso["contratos_ids"][0]
     files = [("archivos", (n, d, "application/octet-stream")) for n, d in expediente_irregular()]
     assert client.post(f"/api/contratos/{idc}/revision", files=files).status_code == 200

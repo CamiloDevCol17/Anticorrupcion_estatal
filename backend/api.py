@@ -58,8 +58,10 @@ import casos  # noqa: E402
 import db  # noqa: E402
 import denuncia  # noqa: E402
 import docgen  # noqa: E402
+import expediente  # noqa: E402
 import importer  # noqa: E402
 import lote as lote_mod  # noqa: E402
+import registros  # noqa: E402
 import reports  # noqa: E402
 import revision  # noqa: E402
 import ocr  # noqa: E402
@@ -68,6 +70,7 @@ import revision_ia  # noqa: E402
 import secop_docs  # noqa: E402
 import seguimiento  # noqa: E402
 from irregularity_engine import RULES, IrregularityEngine  # noqa: E402
+from legal import LEGAL  # noqa: E402
 
 log = logging.getLogger("vigia.api")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -84,6 +87,8 @@ async def lifespan(_app: FastAPI):
         db.init_schema(conn)
         revision.init_tables(conn)
         seguimiento.init_tables(conn)
+        registros.init_tables(conn)
+        expediente.init_tables(conn)
     if os.environ.get("VIGIA_DISABLE_BACKGROUND") != "1":
         threading.Thread(target=_auto_sync_loop, daemon=True).start()
     yield
@@ -175,11 +180,35 @@ def _ingest_and_scan(lookback_days: int, departamento: str | None = None) -> Cal
             default_lookback_days=lookback_days,
             progress_cb=progress,
         )
+        _actualizar_registros(job)
         job["step"] = "analizando"
         scan = irregularity_engine.run_full_scan()
         return {"descargados": downloaded, "scan": scan}
 
     return work
+
+
+def _actualizar_registros(job: dict[str, Any], forzar: bool = False) -> dict[str, Any] | None:
+    """Sanciones de la Procuraduría (SIRI) y multas SECOP para las reglas R21 y R22. Si falla, el escaneo sigue."""
+    if os.environ.get("VIGIA_REGISTROS", "1") == "0":
+        return None
+    job["step"] = "registros de sanciones"
+    try:
+        with get_db() as conn:
+            if forzar or registros.desactualizado(conn, "siri") or registros.desactualizado(conn, "multas"):
+                return registros.actualizar(conn, forzar=forzar)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudieron actualizar los registros de sanciones: %s", exc)
+        job["aviso_registros"] = str(exc)
+    return None
+
+
+def _registros_y_escaneo(job: dict[str, Any]) -> dict[str, Any]:
+    res = _actualizar_registros(job, forzar=True)
+    if job.get("aviso_registros"):
+        raise RuntimeError(job["aviso_registros"])
+    job["step"] = "analizando"
+    return {"registros": res, "scan": irregularity_engine.run_full_scan()}
 
 
 def _scan_only(job: dict[str, Any]) -> dict[str, Any]:
@@ -453,6 +482,9 @@ def get_contract_alerts(id_contrato: str) -> dict[str, Any]:
             ).fetchone()
             prov_ctx = dict(r)
 
+    for a in result["alerts"]:
+        normas = LEGAL.get(a["rule_id"], {}).get("normas") or []
+        a["norma"] = normas[0] if normas else None
     rs = result["risk_score"]
     return {
         "id_contrato": id_contrato,
@@ -464,6 +496,29 @@ def get_contract_alerts(id_contrato: str) -> dict[str, Any]:
         "rues": rues_info,
         "proveedor": prov_ctx,
     }
+
+
+@app.get("/api/contratos/{id_contrato}/expediente")
+def expediente_contrato(id_contrato: str, refrescar: bool = Query(False, description="Consultar SECOP II aunque haya una copia reciente")) -> dict[str, Any]:
+    """Línea de tiempo y señales del contrato consultadas en vivo en SECOP II (procesos, garantías, ejecución, modificaciones)."""
+    with get_db() as conn:
+        try:
+            return expediente.obtener(conn, id_contrato, refrescar=refrescar)
+        except ConnectionError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/registros")
+def estado_registros() -> dict[str, Any]:
+    """Estado de los registros de sanciones (SIRI de la Procuraduría y multas SECOP) usados por R21 y R22."""
+    with get_db() as conn:
+        return registros.estado(conn)
+
+
+@app.post("/api/registros/actualizar")
+def actualizar_registros() -> dict[str, Any]:
+    """Descarga de nuevo los registros de sanciones y vuelve a analizar los contratos (en segundo plano)."""
+    return jobs.start("registros", _registros_y_escaneo)
 
 
 @app.get("/api/departamentos")
@@ -673,7 +728,7 @@ class PaqueteRequest(BaseModel):
 
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-TIPOS_DOCUMENTO = {"peticion_entidad", "solicitud_contraloria", "solicitud_procuraduria", "solicitud_fiscalia", "solicitud_transparencia"}
+TIPOS_DOCUMENTO = {"peticion_entidad", "solicitud_contraloria", "solicitud_procuraduria", "solicitud_sic", "solicitud_fiscalia", "solicitud_transparencia"}
 
 
 def _attachment(content: bytes, media: str, filename: str) -> Response:
@@ -1045,11 +1100,12 @@ def _contexto_denuncia(id_contrato: str, rid: int | None = None) -> dict[str, An
             revs = revision.listar(conn, id_contrato)
             rev = revs[0] if revs else None
         docs = revision.cargar_documentos(conn, rev["id"]) if rev else None
+        exp = expediente.guardado(conn, id_contrato)  # solo la copia guardada: la denuncia no depende de la red
     try:
         alertas = irregularity_engine.get_contract_alerts(id_contrato)["alerts"]
     except sqlite3.Error:
         alertas = []
-    return denuncia.contexto(contrato, alertas, rev, docs)
+    return denuncia.contexto(contrato, alertas, rev, docs, expediente=exp)
 
 
 @app.get("/api/contratos/{id_contrato}/denuncia")

@@ -25,7 +25,7 @@ ROOT_DIR = BACKEND_DIR.parent
 
 # Versión del esquema normalizado. Si cambia, los contratos existentes se
 # re-normalizan automáticamente desde raw_json al arrancar.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def resolve_db_path() -> Path:
@@ -72,6 +72,7 @@ NORMALIZED_COLUMNS: dict[str, str] = {
     "domicilio_representante": "TEXT",
     "justificacion_modalidad": "TEXT",
     "origen_recursos": "TEXT",
+    "orden_entidad": "TEXT",
     "schema_version": "INTEGER",
 }
 
@@ -328,6 +329,7 @@ def normalize_record(record: dict[str, Any]) -> dict[str, Any]:
         "domicilio_representante": clean_str(record.get("domicilio_representante_legal")),
         "justificacion_modalidad": clean_str(_first(record, "justificacion_modalidad_de", "justificacion_modalidad_de_contratacion")),
         "origen_recursos": clean_str(record.get("origen_de_los_recursos")),
+        "orden_entidad": clean_str(_first(record, "orden", "orden_entidad")),
         "schema_version": SCHEMA_VERSION,
     }
 

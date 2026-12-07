@@ -33,6 +33,7 @@ from revision import norm
 ARCHIVO_DESTINATARIOS = Path(__file__).resolve().parent / "destinatarios.json"
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 _ORDEN_SEV = {"alta": 0, "media": 1, "baja": 2}
+_COLUSION = re.compile(r"colusi|representante legal compartido|mismo representante|oferente [uú]nico|un solo oferente|proponente [uú]nico", re.I)
 _DINERO = re.compile(r"valor|precio|pag[oa]|adici|sobrecost|costo|presupuest|cdp|recurso|cupo|tarifa", re.I)
 
 
@@ -64,10 +65,12 @@ def _url(contrato: dict[str, Any]) -> str | None:
 # ---------------------------------------------------------------------------
 
 def contexto(contrato: dict[str, Any], alertas: list[dict[str, Any]] | None = None,
-             rev: dict[str, Any] | None = None, docs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+             rev: dict[str, Any] | None = None, docs: list[dict[str, Any]] | None = None,
+             expediente: dict[str, Any] | None = None) -> dict[str, Any]:
     """Reúne en un solo lugar lo que se puede denunciar de un contrato.
 
-    docs: documentos guardados de la revisión (revision.cargar_documentos), para los pantallazos de las citas."""
+    docs: documentos guardados de la revisión (revision.cargar_documentos), para los pantallazos de las citas.
+    expediente: copia guardada del expediente en vivo de SECOP II (expediente.guardado), con sus señales."""
     hallazgos: list[dict[str, Any]] = []
     preguntas: list[str] = []
     documentos: list[str] = []
@@ -91,6 +94,18 @@ def contexto(contrato: dict[str, Any], alertas: list[dict[str, Any]] | None = No
                            "verificada": None}],
         })
         documentos += legal.get("documentos", [])
+    for sn in (expediente or {}).get("senales") or []:
+        if sn.get("severidad") not in ("alta", "media", "baja"):
+            continue  # el contexto (p. ej. dependencia del proveedor) no es un hecho a denunciar
+        if sn.get("severidad") == "baja" and hallazgos:
+            continue
+        hallazgos.append({
+            "titulo": sn["titulo"], "severidad": "media" if sn["severidad"] in ("alta", "media") else "baja",
+            "detalle": " ".join(x for x in (sn.get("explicacion"), sn.get("detalle")) if x),
+            "norma": "; ".join(sn.get("normas", [])[:2]), "pregunta": sn.get("pregunta") or "", "origen": "datos",
+            "evidencia": [{"documento": "Expediente del contrato en SECOP II (datos abiertos)", "pagina": None,
+                           "fragmento": sn.get("detalle"), "verificada": None}],
+        })
     hallazgos.sort(key=lambda h: (_ORDEN_SEV.get(h.get("severidad"), 3), 0 if h.get("origen") == "ia" else 1))
     preguntas += [h["pregunta"] for h in hallazgos if h.get("pregunta")]
     return {
@@ -161,6 +176,9 @@ def destinatarios(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         agregar("fiscalia", nac["fiscalia"],
                 f"Hay {len(altas)} hallazgo(s) de severidad alta que podrían configurar un delito; la Fiscalía decide si investiga.",
                 len(altas) >= 2, "fiscalia")
+    if nac.get("sic") and _COLUSION.search(texto):
+        agregar("sic", nac["sic"], "Hay indicios sobre la competencia entre oferentes (posible colusión), que investiga la SIC.",
+                False, "sic")
     if local.get("personeria"):
         agregar("personeria", local["personeria"], "Puede vigilar y acompañar el caso en el municipio.", False, "procuraduria")
     agregar("transparencia", nac["transparencia"], "Articula con los órganos de control los reportes de posible corrupción.", False,
@@ -328,7 +346,7 @@ def pdf(ctx: dict[str, Any], clave: str) -> bytes:
           "Constitución Política, Ley 850 de 2003 y Ley 1757 de 2015), presento esta denuncia de forma anónima, por razones de "
           "seguridad. La legislación permite dar trámite a las denuncias anónimas cuando aportan datos concretos y medios de "
           "prueba que permitan verificar los hechos (entre otros, artículo 27 de la Ley 24 de 1992, artículo 38 de la Ley 190 "
-          "de 1995 y artículo 69 de la Ley 906 de 2004). Por eso acompaño cada hecho con la cita textual del documento público "
+          "de 1995, artículo 81 de la Ley 962 de 2005 y artículo 69 de la Ley 906 de 2004). Por eso acompaño cada hecho con la cita textual del documento público "
           "donde consta, el nombre del archivo, la página y, cuando es posible, un recorte (pantallazo) de esa página con el "
           "texto resaltado.")
 

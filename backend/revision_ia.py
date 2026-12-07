@@ -135,6 +135,13 @@ documentos_faltantes o en preguntas_peticion.
 falsos positivos, ponlas en pistas_descartadas con el motivo.
 - Las preguntas deben poder hacerse en un derecho de petición: concretas, sobre documentos o datos.
 - Si no encuentras irregularidades, dilo en el resumen y deja hallazgos vacío.
+- Precisión legal: no presentes como ilegal lo que la ley permite. Adjudicar con una sola oferta está permitido si cumple \
+el pliego (Decreto 1082 de 2015, art. 2.2.1.1.2.2.6): es un indicio de poca competencia, no una infracción. Una empresa con \
+menos de tres años puede acreditar la experiencia de sus socios (art. 2.2.1.1.1.5.2 num. 2.5). Limitar una convocatoria a \
+Mipyme del lugar de ejecución es legal (art. 2.2.1.2.4.2.3). En contratación directa y mínima cuantía la garantía no es \
+obligatoria, pero debe justificarse en los estudios previos (art. 2.2.1.2.1.4.5; Ley 1150 de 2007, art. 7). Las entidades de \
+régimen especial no siguen los límites de la Ley 80 (se rigen por su manual), aunque sí les aplican la Ley de Garantías y las \
+inhabilidades. Cita la norma exacta solo si estás seguro de su número; si no, describe la regla sin número.
 - Ordena los hallazgos de mayor a menor severidad. Responde en español."""
 
 

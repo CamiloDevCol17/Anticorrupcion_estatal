@@ -65,6 +65,7 @@ def _record(i: int, rng: random.Random, start: date, days: int, **over: Any) -> 
         "nit_entidad": str(890_000_000 + sum(map(ord, ciudad))),
         "departamento": depto,
         "ciudad": ciudad,
+        "orden": "Territorial",
         "proveedor_adjudicado": f"{'CONTRATISTA' if persona_natural else 'EMPRESA'} DEMO {doc[-5:]}",
         "documento_proveedor": doc,
         "tipodocproveedor": "Cédula de Ciudadanía" if persona_natural else "NIT",
