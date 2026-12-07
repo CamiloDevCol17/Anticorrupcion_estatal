@@ -19,6 +19,9 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 │   ├── irregularity_engine.py     # Motor de detección: 20 reglas de riesgo + puntaje combinado
 │   ├── importer.py                # Importación masiva de CSV/JSON propios o exportados de datos.gov.co
 │   ├── reports.py                 # Priorización, rankings y exportación CSV
+│   ├── casos.py                   # Agrupa alertas en casos, mide solidez y arma la ruta de denuncia
+│   ├── legal.py                   # Normas, documentos a pedir y autoridad competente por regla
+│   ├── docgen.py                  # Genera peticiones y denuncias en Word (.docx) y paquetes .zip
 │   ├── demo_data.py               # Contratos sintéticos con anomalías plantadas (pruebas / demo)
 │   ├── enrich_rues.py             # Enriquecimiento con datos de RUES (Cámara de Comercio)
 │   ├── ingest_procesos.py         # Ingesta de procesos SECOP II (ventanas de licitación)
@@ -73,6 +76,50 @@ Para que corra solo todos los días sin la API, prográmalo con cron (Linux/macO
 - **Importar archivo**: sube un CSV/JSON y se analiza automáticamente.
 - **Actualizar SECOP**: sincroniza con barra de progreso real.
 - **Exportar CSV** en cada sección, respetando los filtros activos.
+
+## 📨 De la alerta a la petición radicada
+
+Vigía no se queda en las alertas: las agrupa en **casos** y te entrega los documentos para radicar.
+
+- **Caso** = todos los contratos con hallazgos entre una entidad y un proveedor. Las empresas que comparten representante legal se agrupan en un solo caso de “red de proveedores”.
+- **Solidez de la evidencia**:
+  - **fuerte**: un hecho verificable en el dato, como pagos mayores al valor del contrato, fraccionamiento, representante legal compartido o una ejecución imposible;
+  - **media**: un patrón estadístico;
+  - **débil**: contexto que, si hay hallazgos más sólidos, no se incluye en los documentos.
+- **Ruta recomendada** para cada caso:
+  1. **Derecho de petición a la entidad**: pide los soportes del contrato (art. 23 de la Constitución, Ley 1755 de 2015, Ley 1712 de 2014). La entidad tiene **10 días hábiles** para responder; la plataforma calcula la fecha con los festivos de Colombia.
+  2. **Órgano de control**, según el tipo de hallazgo:
+     - **Contraloría** (control fiscal: dinero mal pagado o sobrecostos). Para alcaldías y gobernaciones, la contraloría territorial;
+     - **Procuraduría** (faltas disciplinarias: fraccionar, saltarse la modalidad, Ley de Garantías);
+     - **Fiscalía**, solo con evidencia fuerte.
+
+     Con evidencia fuerte se puede radicar en paralelo con la petición; en los demás casos, después de la respuesta de la entidad.
+  3. Si la entidad no responde a tiempo, procede la **tutela** por violación del derecho de petición. La **personería municipal** orienta gratis.
+- **Documentos Word (.docx)** generados por caso:
+  - petición a la entidad;
+  - solicitud a la Contraloría;
+  - queja a la Procuraduría;
+  - denuncia a la Fiscalía, cuando aplica.
+
+  Todos incluyen hechos, normas, peticiones concretas y un anexo con los contratos y sus enlaces de SECOP II. Están redactados como **solicitud de verificación, no como acusación**.
+
+### Cómo obtenerlos
+
+- **Dashboard** → sección **«Casos listos para radicar»**: llena tus datos una vez (se guardan solo en tu navegador) y descarga cada documento, o todos en un `.zip`.
+- **Línea de comandos**: `python analizar.py` deja en `reportes/<fecha>/casos_para_radicar/` lo siguiente:
+  - `00_GUIA_DE_RADICACION.docx`;
+  - una carpeta por caso con sus documentos y un `LEEME.txt`;
+  - `seguimiento.csv`, para anotar radicados y respuestas.
+
+  Opciones: `--casos 30` cambia cuántos casos se preparan; `--solo-fuertes` prepara solo los de evidencia fuerte.
+
+Para que los documentos salgan con tus datos, crea `peticionario.json` en la carpeta del proyecto. El archivo está en `.gitignore` para que no se suba:
+
+```json
+{"nombre": "Tu nombre", "cedula": "123456789", "ciudad": "Medellín", "correo": "tu@correo.com", "direccion": "Calle 1 # 2-3", "telefono": "3000000000"}
+```
+
+> **Antes de radicar**, abre un enlace de SECOP II del anexo y confirma en dos minutos que el valor, las fechas y el proveedor coinciden. Las alertas pueden venir de errores de registro. Afirmar delitos sin pruebas puede constituir injuria o calumnia; por eso los documentos piden información y verificación. Esta orientación no reemplaza la asesoría jurídica.
 
 ### Calibrar las reglas sin tocar código
 
@@ -226,6 +273,10 @@ Cambios de calibración frente a la versión anterior (menos falsos positivos): 
 | GET | `/api/reglas` | Catálogo de reglas y alertas por regla |
 | GET | `/api/export/contratos.csv` | Exportar contratos con hallazgos (filtros `nivel`, `regla`, `orden`) |
 | GET | `/api/export/proveedores.csv` / `entidades.csv` | Exportar rankings |
+| GET | `/api/casos` | Casos agrupados con solidez, resumen y autoridades (filtro `solidez_min`) |
+| GET | `/api/casos/{id}` | Detalle del caso: hallazgos, normas, contexto y ruta de radicación |
+| POST | `/api/casos/{id}/documento` | Word para radicar (`tipo`: `peticion_entidad`, `solicitud_contraloria`, `solicitud_procuraduria`, `solicitud_fiscalia`, `solicitud_transparencia`) |
+| POST | `/api/casos/paquete` | ZIP con guía, documentos por caso y seguimiento |
 | GET | `/api/departamentos` | Lista de departamentos |
 | GET | `/api/municipios` | Lista de municipios (filtrable por depto) |
 | GET | `/api/enriquecimiento/status` | Estado de enriquecimiento RUES y procesos |

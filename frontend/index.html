@@ -148,6 +148,34 @@
       </div>
     </article>
 
+    <article class="panel panel--wide" id="casos-panel">
+      <header class="panel__head">
+        <h2>Casos listos para radicar</h2>
+        <div class="panel__tools">
+          <select id="casos-solidez" class="mini-select" aria-label="Solidez mínima">
+            <option value="">Toda evidencia</option>
+            <option value="media">Media o fuerte</option>
+            <option value="fuerte">Solo fuerte</option>
+          </select>
+          <button class="btn btn--small btn--primary" id="casos-zip" type="button">Descargar todos los documentos (.zip)</button>
+        </div>
+      </header>
+      <p class="panel__note">Cada caso agrupa los contratos con hallazgos entre una entidad y un proveedor. Para cada uno se genera en Word la <strong>petición a la entidad</strong> (paso 1) y las <strong>solicitudes a los órganos de control</strong> (paso 2). Abre el caso para ver la ruta y dónde radicar.</p>
+      <details class="pet-form" id="pet-form">
+        <summary>Tus datos para llenar los documentos (se guardan solo en este navegador)</summary>
+        <div class="pet-grid">
+          <label>Nombre completo<input data-pet="nombre" autocomplete="name" /></label>
+          <label>Cédula<input data-pet="cedula" /></label>
+          <label>Ciudad<input data-pet="ciudad" /></label>
+          <label>Correo<input data-pet="correo" type="email" autocomplete="email" /></label>
+          <label>Dirección<input data-pet="direccion" /></label>
+          <label>Teléfono<input data-pet="telefono" /></label>
+        </div>
+        <p class="panel__hint">Si los dejas vacíos, los documentos salen con esos campos resaltados en amarillo para completarlos a mano.</p>
+      </details>
+      <div id="casos-list" class="casos-list"><p class="panel__note">Cargando casos…</p></div>
+    </article>
+
     <article class="panel">
       <header class="panel__head">
         <h2>Proveedores en riesgo</h2>

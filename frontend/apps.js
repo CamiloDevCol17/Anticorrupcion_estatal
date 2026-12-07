@@ -253,6 +253,179 @@ function updateExportLinks() {
 }
 
 // ---------------------------------------------------------------------
+// Casos listos para radicar
+// ---------------------------------------------------------------------
+
+const AUT_LABEL = {
+  entidad: "Entidad (petición)",
+  contraloria: "Contraloría",
+  procuraduria: "Procuraduría",
+  fiscalia: "Fiscalía",
+  transparencia: "Sec. Transparencia",
+};
+const DOC_LABEL = {
+  peticion_entidad: "1 · Petición a la entidad",
+  solicitud_contraloria: "Solicitud a Contraloría",
+  solicitud_procuraduria: "Queja a Procuraduría",
+  solicitud_fiscalia: "Denuncia a Fiscalía",
+  solicitud_transparencia: "Reporte a Sec. Transparencia",
+};
+
+function peticionario() {
+  const data = {};
+  document.querySelectorAll("[data-pet]").forEach((el) => {
+    if (el.value.trim()) data[el.dataset.pet] = el.value.trim();
+  });
+  return data;
+}
+
+function loadPeticionario() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem("VIGIA_PETICIONARIO") || "{}");
+  } catch (e) {
+    saved = {};
+  }
+  document.querySelectorAll("[data-pet]").forEach((el) => {
+    el.value = saved[el.dataset.pet] || "";
+    el.addEventListener("change", () => localStorage.setItem("VIGIA_PETICIONARIO", JSON.stringify(peticionario())));
+  });
+}
+
+async function downloadPost(path, body, fallbackName) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Error ${res.status}`);
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get("Content-Disposition") || "";
+  const name = (cd.match(/filename="([^"]+)"/) || [])[1] || fallbackName;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(a.href);
+    a.remove();
+  }, 1000);
+}
+
+function docTypesFor(autoridades) {
+  return ["peticion_entidad", ...autoridades.filter((a) => a !== "entidad").map((a) => `solicitud_${a}`)];
+}
+
+async function loadCasos() {
+  const box = document.getElementById("casos-list");
+  const solidez = document.getElementById("casos-solidez").value;
+  const cases = await apiGet(`/api/casos${buildQuery({ ...baseFilterParams(), limit: 15, solidez_min: solidez })}`);
+  if (!cases.length) {
+    box.innerHTML = `<p class="panel__note">No hay casos con estos filtros (¿ya se ejecutó el análisis?).</p>`;
+    return;
+  }
+  box.innerHTML = cases
+    .map(
+      (c, i) => `
+    <div class="caso caso--${c.solidez}">
+      <div class="caso__head">
+        <p class="caso__title">${String(i + 1).padStart(2, "0")}. ${escapeHtml(c.entidad)} → ${escapeHtml(truncate(c.proveedor, 70))}</p>
+        <span class="caso__meta"><span class="solidez solidez--${c.solidez}">evidencia ${c.solidez}</span> · ${fmtNum(c.num_contratos)} contrato(s) · ${fmtCOP(c.valor_total)}</span>
+      </div>
+      <p class="caso__resumen">${escapeHtml(c.resumen)}</p>
+      <div>${c.reglas.map((r) => `<span class="rule-chip">${escapeHtml(r.nombre)}</span>`).join("")}</div>
+      <div class="caso__actions">
+        <button class="btn btn--small" data-caso="${c.id}">Ver caso y ruta</button>
+        ${docTypesFor(c.autoridades)
+          .map((t) => `<button class="btn btn--small btn--ghost" data-doc="${t}" data-caso-doc="${c.id}">${DOC_LABEL[t]} (.docx)</button>`)
+          .join("")}
+      </div>
+    </div>`
+    )
+    .join("");
+}
+
+async function openCaso(id) {
+  const modal = document.getElementById("alert-modal");
+  const body = document.getElementById("modal-body");
+  document.getElementById("modal-title").textContent = "Caso para radicar";
+  body.innerHTML = `<p class="modal__ctx">Cargando…</p>`;
+  modal.classList.add("is-open");
+  try {
+    const c = await apiGet(`/api/casos/${encodeURIComponent(id)}`);
+    body.innerHTML = `
+      <p><span class="solidez solidez--${c.solidez}">evidencia ${c.solidez}</span> &nbsp; <span class="caso__meta">${fmtNum(c.num_contratos)} contrato(s) · ${fmtCOP(c.valor_total)}</span></p>
+      <p class="caso__resumen">${escapeHtml(c.resumen)}</p>
+      <h4>Qué se encontró</h4>
+      ${c.hallazgos
+        .map(
+          (h) => `
+        <div class="alert-card alert-card--${h.solidez === "fuerte" ? "critica" : h.solidez === "media" ? "media" : "baja"}">
+          <div class="alert-card__header"><span class="alert-card__rule">${escapeHtml(h.nombre)} · evidencia ${h.solidez}</span>
+          <span class="alert-card__score">${h.contratos_afectados} contrato(s)</span></div>
+          <p class="alert-card__desc">${escapeHtml(h.explicacion)}</p>
+          ${h.evidencia.slice(0, 3).map((e) => `<p class="ruta__detalle">• ${escapeHtml(e)}</p>`).join("")}
+          ${h.normas.length ? `<p class="ruta__detalle"><em>Normas: ${escapeHtml(h.normas.join(" "))}</em></p>` : ""}
+        </div>`
+        )
+        .join("")}
+      <h4>Ruta recomendada</h4>
+      <ol class="ruta">
+        ${c.ruta
+          .map(
+            (p) => `<li><span class="ruta__paso">PASO ${p.paso} · ${escapeHtml(AUT_LABEL[p.autoridad] || p.autoridad)} · ${escapeHtml(p.cuando)}</span><br>${escapeHtml(p.accion)}
+            <div class="ruta__detalle">${escapeHtml(p.detalle)}</div>
+            ${p.documento ? `<button class="btn btn--small" style="margin-top:6px" data-doc="${p.documento}" data-caso-doc="${c.id}">Descargar ${DOC_LABEL[p.documento] || p.documento} (.docx)</button>` : ""}</li>`
+          )
+          .join("")}
+      </ol>
+      <h4>Antes de radicar (2 minutos)</h4>
+      <p class="ruta__detalle">Abre uno de estos enlaces y confirma que el valor, las fechas y el proveedor coinciden con lo que dice el documento. Si es un error evidente de registro, no radiques.</p>
+      ${c.contratos
+        .filter((x) => x.urlproceso)
+        .slice(0, 6)
+        .map((x) => `<p class="ruta__detalle"><a class="link-out" href="${escapeHtml(x.urlproceso)}" target="_blank" rel="noopener">${escapeHtml(x.id_contrato)} · ${fmtCOP(x.valor_del_contrato)} →</a></p>`)
+        .join("")}
+      <p class="modal__ctx">Documentos orientativos generados a partir de datos públicos; no constituyen acusación ni reemplazan la asesoría jurídica. La personería municipal puede orientarte gratis.</p>`;
+  } catch (err) {
+    body.innerHTML = `<p class="modal__ctx">No se pudo cargar el caso: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function downloadDoc(caseId, tipo, btn) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Generando…";
+  try {
+    await downloadPost(`/api/casos/${encodeURIComponent(caseId)}/documento`, { tipo, peticionario: peticionario() }, `${tipo}.docx`);
+  } catch (err) {
+    alert("No se pudo generar el documento: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+async function downloadZip(btn) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Preparando paquete…";
+  try {
+    const solidez = document.getElementById("casos-solidez").value || null;
+    await downloadPost(`/api/casos/paquete${buildQuery(baseFilterParams())}`, { limit: 20, solidez_min: solidez, peticionario: peticionario() }, "vigia_casos.zip");
+  } catch (err) {
+    alert("No se pudo generar el paquete: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+// ---------------------------------------------------------------------
 // Gráficas
 // ---------------------------------------------------------------------
 
@@ -562,6 +735,7 @@ function refreshAll() {
   updateExportLinks();
   return Promise.allSettled([
     loadSummary(),
+    loadCasos(),
     loadQueue(),
     loadRankings(),
     loadTimeline(),
@@ -632,8 +806,22 @@ function wireEvents() {
     });
   });
 
-  // Delegación: cualquier elemento con data-alerts abre el detalle
+  loadPeticionario();
+  document.getElementById("casos-solidez").addEventListener("change", loadCasos);
+  document.getElementById("casos-zip").addEventListener("click", (e) => downloadZip(e.currentTarget));
+
+  // Delegación: casos, documentos y detalle de alertas
   document.addEventListener("click", (e) => {
+    const docBtn = e.target.closest("[data-doc]");
+    if (docBtn) {
+      downloadDoc(docBtn.dataset.casoDoc, docBtn.dataset.doc, docBtn);
+      return;
+    }
+    const casoBtn = e.target.closest("[data-caso]");
+    if (casoBtn) {
+      openCaso(casoBtn.dataset.caso);
+      return;
+    }
     const el = e.target.closest("[data-alerts]");
     if (el && !e.target.closest("a")) {
       openAlerts(el.dataset.alerts);

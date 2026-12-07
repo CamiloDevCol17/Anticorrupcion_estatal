@@ -29,6 +29,12 @@ Salida (carpeta reportes/AAAAMMDD_HHMM/ por defecto):
     ranking_proveedores.csv      Proveedores con más contratos de riesgo alto
     ranking_entidades.csv        Entidades con más contratos de riesgo alto
     resumen.json / resumen.txt   Totales por nivel y por regla
+    casos.csv                    Casos agrupados (entidad + proveedor) con su ruta de denuncia
+    casos_para_radicar/          Guía + por cada caso: petición a la entidad y solicitudes a
+                                 Contraloría/Procuraduría/Fiscalía en Word, y seguimiento.csv
+
+Tus datos para los documentos (opcional): crea peticionario.json en la carpeta del proyecto:
+    {"nombre": "...", "cedula": "...", "ciudad": "...", "correo": "...", "direccion": "...", "telefono": "..."}
 """
 
 from __future__ import annotations
@@ -46,7 +52,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "backend"))
 
+import casos as casos_mod  # noqa: E402
 import db  # noqa: E402
+import docgen  # noqa: E402
 import importer  # noqa: E402
 import reports  # noqa: E402
 from irregularity_engine import RULES, IrregularityEngine  # noqa: E402
@@ -66,6 +74,11 @@ def parse_args(argv=None):
     p.add_argument("--salida", default=None, help="Carpeta de reportes (default reportes/<fecha>)")
     p.add_argument("--top", type=int, default=2000, help="Máximo de contratos en contratos_prioritarios.csv")
     p.add_argument("--filtro-departamento", default=None, help="Limitar los reportes a un departamento")
+    p.add_argument("--casos", type=int, default=20, help="Cuántos casos preparar con documentos para radicar (0 = ninguno)")
+    p.add_argument("--solo-fuertes", action="store_true", help="Preparar documentos solo para casos de evidencia fuerte")
+    p.add_argument("--peticionario", default=None,
+                   help="JSON con tus datos para llenar los documentos: nombre, cedula, ciudad, correo, direccion, telefono "
+                        "(por defecto busca peticionario.json en la carpeta del proyecto)")
     return p.parse_args(argv)
 
 
@@ -134,8 +147,29 @@ def main(argv=None) -> int:
         (out / "ranking_entidades.csv").write_text(
             reports.to_csv(reports.ranking(conn, "entidad", where_sql, params, 1000)), encoding="utf-8")
         top = reports.ranked_contracts(conn, where_sql, params, "prioridad", 10)
+        cases = casos_mod.full_cases(conn, where_sql, params, args.casos, "fuerte" if args.solo_fuertes else None) if args.casos else []
     finally:
         conn.close()
+
+    # 4. Casos listos para radicar (documentos Word por caso + guía + seguimiento)
+    if cases:
+        pet_path = Path(args.peticionario) if args.peticionario else ROOT / "peticionario.json"
+        peticionario = None
+        if pet_path.exists():
+            peticionario = json.loads(pet_path.read_text(encoding="utf-8"))
+            log.info("Datos del peticionario tomados de %s", pet_path)
+        else:
+            log.info("Sin peticionario.json: los documentos quedan con tus datos resaltados en amarillo para completar.")
+        import io
+        import zipfile
+        zipfile.ZipFile(io.BytesIO(docgen.paquete(cases, peticionario))).extractall(out / "casos_para_radicar")
+        reports_rows = [{
+            "caso": f"{i:02d}", "solidez": c["solidez"], "entidad": c["entidad"], "proveedor": c["proveedor"],
+            "contratos": c["num_contratos"], "valor_total": c["valor_total"],
+            "hallazgos": " | ".join(h["nombre"] for h in c["hallazgos"]),
+            "radicar_ante": ", ".join(c["autoridades"]), "resumen": c["resumen"],
+        } for i, c in enumerate(cases, 1)]
+        (out / "casos.csv").write_text(reports.to_csv(reports_rows), encoding="utf-8")
 
     summary = engine.get_summary()
     summary["tiempo_total_s"] = round(time.time() - t0, 1)
@@ -155,6 +189,13 @@ def main(argv=None) -> int:
         "Top 10 para revisar primero (riesgo × valor):",
         *[f"  {i+1:>2}. [{r['risk_level']:>7} {r['risk_score']:>5}] {r['id_contrato']} · {(r['nombre_entidad'] or '')[:40]} · "
           f"{(r['proveedor_adjudicado'] or '')[:30]} · ${r['valor_del_contrato'] or 0:,.0f}" for i, r in enumerate(top)],
+        "",
+        *([
+            "",
+            f"Casos preparados para radicar: {len(cases)} (carpeta casos_para_radicar/, empieza por 00_GUIA_DE_RADICACION.docx)",
+            *[f"  {i:02d}. [{c['solidez']:>6}] {(c['entidad'] or '')[:40]} · {(c['proveedor'] or '')[:30]} · "
+              f"{', '.join(h['nombre'] for h in c['hallazgos'][:2])}" for i, c in enumerate(cases, 1)],
+        ] if cases else []),
         "",
         "Las alertas son patrones estadísticos que ameritan verificación humana; no constituyen acusación.",
     ]
