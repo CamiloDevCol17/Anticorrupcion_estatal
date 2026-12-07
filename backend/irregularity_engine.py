@@ -257,6 +257,29 @@ def _is_in(modalidad: str | None, options: tuple[str, ...]) -> bool:
     return (modalidad or "").strip().lower() in options
 
 
+def analizar_desde_consola(db_path: Path | str | None = None, reglas: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Vuelve a analizar la base desde la línea de comandos (no hace falta el servidor) e imprime
+    el resultado, con el conteo de las reglas indicadas."""
+    print("🔎 Analizando de nuevo todos los contratos (no hace falta el servidor)…", flush=True)
+    r = IrregularityEngine(db_path).run_full_scan()
+    if r.get("status") != "ok":
+        print(f"⚠️  {r.get('message', 'No se pudo analizar.')}")
+        return r
+    print(f"✅ Análisis listo en {r['time_seconds']} s: {r['total_alerts']:,} alertas en "
+          f"{r['contracts_with_alerts']:,} de {r['total_scanned']:,} contratos.")
+    if reglas:
+        motor = IrregularityEngine(db_path)
+        with motor.connection() as conn:
+            conteo = dict(conn.execute(
+                f"SELECT rule_id, COUNT(*) FROM alertas WHERE rule_id IN ({','.join('?' * len(reglas))}) GROUP BY rule_id",
+                reglas).fetchall())
+        r["por_tipo"] = {rid: conteo.get(rid, 0) for rid in reglas}
+        for rid in reglas:
+            print(f"   {RULES[rid]['nombre']} ({rid.split('_')[0]}): {r['por_tipo'][rid]:,}")
+    print("   Si el dashboard está abierto, recarga la página para verlas.")
+    return r
+
+
 def sin_convocatoria(modalidad: str | None) -> bool:
     """Contratación directa o de régimen especial: no hay convocatoria pública, así que no hay
     ventana de ofertas ni oferentes que medir (R15 no aplica)."""

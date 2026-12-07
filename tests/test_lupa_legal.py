@@ -313,6 +313,23 @@ def test_ingesta_procesos_solo_de_los_contratos_locales(tmp_path, monkeypatch):
     assert ingest_procesos.ingest_contratos(refrescar=True, abrir=abrir, hilos=3)["pedidos"] == 5
 
 
+def test_analisis_desde_la_consola_sin_servidor(tmp_path, capsys):
+    import irregularity_engine
+    path = tmp_path / "c.db"
+    conn = db.connect(path)
+    db.init_schema(conn)
+    db.upsert_records(conn, [_rec(1, proceso_de_compra="CO1.BDOS.1", valor_del_contrato="900000000")])
+    conn.execute("CREATE TABLE procesos (proceso_de_compra TEXT PRIMARY KEY, fecha_publicacion TEXT, "
+                 "fecha_cierre TEXT, numero_oferentes INTEGER)")
+    conn.execute("INSERT INTO procesos VALUES ('CO1.BDOS.1', '2025-04-01', '2025-04-20', 1)")
+    conn.commit()
+    conn.close()
+    r = irregularity_engine.analizar_desde_consola(path, ("R15_OFERENTE_UNICO",))
+    assert r["status"] == "ok" and r["por_tipo"] == {"R15_OFERENTE_UNICO": 1}
+    salida = capsys.readouterr().out
+    assert "Oferente único (R15): 1" in salida and "no hace falta el servidor" in salida
+
+
 # ---------------------------------------------------------------------------
 # Expediente en vivo: línea de tiempo y señales
 # ---------------------------------------------------------------------------

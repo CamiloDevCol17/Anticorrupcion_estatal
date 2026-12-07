@@ -17,6 +17,7 @@ que confirmar (misma persona, sanción vigente y no revocada) antes de afirmar n
 Uso:
     python registros.py            # descarga si los datos tienen más de VIGIA_REGISTROS_DIAS días
     python registros.py --forzar   # descarga siempre
+Si descarga algo, al terminar vuelve a analizar los contratos (--sin-analizar para omitirlo).
 """
 
 from __future__ import annotations
@@ -264,9 +265,19 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     ap = argparse.ArgumentParser(description="Descarga los registros de sanciones (SIRI y multas SECOP)")
     ap.add_argument("--forzar", action="store_true", help="Descargar aunque los datos estén al día")
+    ap.add_argument("--sin-analizar", action="store_true", help="No volver a analizar los contratos al terminar")
     args = ap.parse_args()
     c = db.connect()
     try:
-        print(json.dumps(actualizar(c, forzar=args.forzar), ensure_ascii=False, indent=2))
+        resultado = actualizar(c, forzar=args.forzar)
+        c.commit()
     finally:
         c.close()
+    print(json.dumps(resultado, ensure_ascii=False, indent=2))
+    if args.sin_analizar:
+        pass
+    elif any(r.get("descargado") for r in resultado.values()):
+        from irregularity_engine import analizar_desde_consola
+        analizar_desde_consola(None, ("R21_SANCIONADO_DESTITUCION", "R22_MULTAS_REITERADAS"))
+    else:
+        print("Los registros ya estaban al día: no hace falta volver a analizar (usa --forzar para descargarlos).")

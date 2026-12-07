@@ -18,6 +18,7 @@ Por defecto se consultan, por lotes de identificadores (id_del_portafolio) y con
 a la vez, solo los procesos con convocatoria pública de tus contratos: la contratación directa y la
 de régimen especial (más del 90 % de los contratos) no tienen ventana de ofertas ni oferentes, y la
 regla R15 no las mira. Si se interrumpe (Ctrl+C), al volver a ejecutarlo sigue con los que faltan.
+Al terminar vuelve a analizar los contratos (--sin-analizar para omitirlo); no hace falta el servidor.
 """
 
 import sqlite3
@@ -36,7 +37,7 @@ from datetime import datetime
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from db import resolve_db_path  # noqa: E402
-from irregularity_engine import sin_convocatoria  # noqa: E402
+from irregularity_engine import analizar_desde_consola, sin_convocatoria  # noqa: E402
 
 DB_PATH = resolve_db_path()  # misma base que la API (respeta SECOP_DB_PATH)
 
@@ -388,8 +389,6 @@ def resumen():
     print(f"   Total procesos en BD   : {final_count:,}")
     print(f"   Con fechas pub/cierre  : {with_dates:,}")
     print(f"   Joinables con contratos: {joinable:,}")
-    print(f"\n💡 Ejecuta el escaneo para activar R15_VENTANA_LICITACION_CORTA:")
-    print(f"   POST http://127.0.0.1:8001/api/scan/run")
 
 
 if __name__ == '__main__':
@@ -399,6 +398,8 @@ if __name__ == '__main__':
     parser.add_argument('--refrescar', action='store_true',
                         help='Volver a descargar también los procesos que ya están en la base')
     parser.add_argument('--hilos', type=int, default=HILOS, help=f'Consultas simultáneas (por defecto {HILOS})')
+    parser.add_argument('--sin-analizar', action='store_true',
+                        help='No volver a analizar los contratos al terminar')
     parser.add_argument('--limit', type=int, default=None, help='Con --todo: límite de registros a descargar')
     parser.add_argument('--resume', action='store_true', help='Con --todo: reanudar ingesta incompleta')
     args = parser.parse_args()
@@ -406,3 +407,9 @@ if __name__ == '__main__':
         ingest(limit_total=args.limit, resume=args.resume)
     else:
         ingest_contratos(refrescar=args.refrescar, hilos=args.hilos)
+    if args.sin_analizar:
+        print("\n💡 Para ver las alertas de R15, analiza de nuevo: pulsa «Actualizar» en el dashboard "
+              "o ejecuta este script sin --sin-analizar.")
+    else:
+        print()
+        analizar_desde_consola(DB_PATH, ("R15_VENTANA_LICITACION_CORTA", "R15_OFERENTE_UNICO"))
