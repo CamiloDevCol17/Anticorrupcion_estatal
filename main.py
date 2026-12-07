@@ -49,11 +49,14 @@ import os
 import sqlite3
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
 import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "backend"))
+import db  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuración por defecto
@@ -63,7 +66,7 @@ import requests
 DEFAULT_DATASET_ID = "jbjy-vk9h"
 SOCRATA_BASE_URL = "https://www.datos.gov.co/resource"
 
-DB_PATH = Path(__file__).parent / "secop.db"
+DB_PATH = db.resolve_db_path()
 STATE_TABLE = "ingest_state"
 CONTRATOS_TABLE = "contratos"
 
@@ -73,7 +76,7 @@ CONTRATOS_TABLE = "contratos"
 # se formaliza. Ajusta según lo que necesites monitorear.
 DATE_FIELD = "fecha_de_firma"
 
-PAGE_SIZE = 1000          # registros por página (máx recomendado por Socrata)
+PAGE_SIZE = 5000          # registros por página (Socrata admite hasta 50.000 en SODA 2.1)
 MAX_RETRIES = 5
 RETRY_BACKOFF_SECONDS = 2
 REQUEST_TIMEOUT = 30
@@ -91,63 +94,13 @@ log = logging.getLogger("secop_ingest")
 # ---------------------------------------------------------------------------
 
 def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path)
-    conn.execute("PRAGMA journal_mode = WAL;")
-    return conn
+    return db.connect(db_path)
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    """Crea las tablas si no existen.
-
-    La tabla `contratos` guarda el registro crudo como JSON (columna `raw_json`)
-    además de un puñado de columnas indexadas para consultas rápidas. Guardar
-    el JSON completo evita perder campos cuando SECOP agrega columnas nuevas,
-    y permite que el motor de detección de anomalías (siguiente etapa del
-    proyecto) trabaje directamente sobre el dato completo.
-    """
-    conn.execute(
-        f"""
-        CREATE TABLE IF NOT EXISTS {CONTRATOS_TABLE} (
-            id_contrato TEXT PRIMARY KEY,
-            nombre_entidad TEXT,
-            departamento TEXT,
-            proveedor_adjudicado TEXT,
-            valor_del_contrato REAL,
-            fecha_de_firma TEXT,
-            modalidad_de_contratacion TEXT,
-            estado_contrato TEXT,
-            urlproceso TEXT,
-            raw_json TEXT NOT NULL,
-            ingested_at TEXT NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        f"""
-        CREATE TABLE IF NOT EXISTS {STATE_TABLE} (
-            dataset_id TEXT PRIMARY KEY,
-            last_cutoff TEXT NOT NULL,
-            last_run_at TEXT NOT NULL,
-            records_last_run INTEGER
-        )
-        """
-    )
-    conn.execute(
-        f"CREATE INDEX IF NOT EXISTS idx_entidad ON {CONTRATOS_TABLE}(nombre_entidad)"
-    )
-    conn.execute(
-        f"CREATE INDEX IF NOT EXISTS idx_proveedor ON {CONTRATOS_TABLE}(proveedor_adjudicado)"
-    )
-    conn.execute(
-        f"CREATE INDEX IF NOT EXISTS idx_fecha_firma ON {CONTRATOS_TABLE}(fecha_de_firma)"
-    )
-    conn.execute(
-        f"CREATE INDEX IF NOT EXISTS idx_departamento ON {CONTRATOS_TABLE}(departamento)"
-    )
-    conn.execute(
-        f"CREATE INDEX IF NOT EXISTS idx_modalidad ON {CONTRATOS_TABLE}(modalidad_de_contratacion)"
-    )
-    conn.commit()
+    """Crea/migra las tablas (ver backend/db.py). Además del JSON crudo se
+    guardan columnas normalizadas que usa el motor de reglas."""
+    db.init_schema(conn)
 
 
 def get_last_cutoff(conn: sqlite3.Connection, dataset_id: str) -> str | None:
@@ -170,47 +123,14 @@ def set_last_cutoff(
             last_run_at = excluded.last_run_at,
             records_last_run = excluded.records_last_run
         """,
-        (dataset_id, cutoff, datetime.utcnow().isoformat(), records),
+        (dataset_id, cutoff, datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), records),
     )
     conn.commit()
 
 
 def upsert_contrato(conn: sqlite3.Connection, record: dict[str, Any]) -> None:
-    """Inserta o actualiza un contrato. Usa .get() en todos los campos porque
-    SECOP no siempre garantiza que todas las columnas vengan pobladas."""
-    conn.execute(
-        f"""
-        INSERT INTO {CONTRATOS_TABLE} (
-            id_contrato, nombre_entidad, departamento, proveedor_adjudicado,
-            valor_del_contrato, fecha_de_firma, modalidad_de_contratacion,
-            estado_contrato, urlproceso, raw_json, ingested_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id_contrato) DO UPDATE SET
-            nombre_entidad = excluded.nombre_entidad,
-            departamento = excluded.departamento,
-            proveedor_adjudicado = excluded.proveedor_adjudicado,
-            valor_del_contrato = excluded.valor_del_contrato,
-            fecha_de_firma = excluded.fecha_de_firma,
-            modalidad_de_contratacion = excluded.modalidad_de_contratacion,
-            estado_contrato = excluded.estado_contrato,
-            urlproceso = excluded.urlproceso,
-            raw_json = excluded.raw_json,
-            ingested_at = excluded.ingested_at
-        """,
-        (
-            record.get("id_contrato"),
-            record.get("nombre_entidad"),
-            record.get("departamento"),
-            record.get("proveedor_adjudicado"),
-            _safe_float(record.get("valor_del_contrato")),
-            record.get(DATE_FIELD),
-            record.get("modalidad_de_contratacion"),
-            record.get("estado_contrato"),
-            _safe_str(record.get("urlproceso")),
-            json.dumps(record, ensure_ascii=False),
-            datetime.utcnow().isoformat(),
-        ),
-    )
+    """Inserta o actualiza un contrato (con columnas normalizadas)."""
+    db.upsert_records(conn, [record])
 
 
 def _safe_str(value: Any) -> str | None:
@@ -269,7 +189,9 @@ class SocrataClient:
         while True:
             params = {
                 "$where": where_clause,
-                "$order": f"{order_by} ASC",
+                # :id desempata registros con la misma fecha: sin esto la
+                # paginación por offset puede saltarse o duplicar contratos.
+                "$order": f"{order_by} ASC, :id ASC",
                 "$limit": PAGE_SIZE,
                 "$offset": offset,
             }
@@ -333,7 +255,10 @@ def run_ingest(
     key_secret: str | None,
     db_path: Path,
     default_lookback_days: int,
-) -> None:
+    progress_cb=None,
+) -> int:
+    """Descarga contratos nuevos/modificados y devuelve cuántos procesó.
+    `progress_cb(total)` se invoca tras cada página (para barras de progreso)."""
     conn = get_connection(db_path)
     init_db(conn)
 
@@ -342,7 +267,7 @@ def run_ingest(
     if since is None:
         # Primera corrida: por defecto trae los últimos N días para no
         # descargar el histórico completo (millones de registros) sin querer.
-        since_dt = datetime.utcnow() - timedelta(days=default_lookback_days)
+        since_dt = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=default_lookback_days)
         since = since_dt.strftime("%Y-%m-%dT00:00:00")
         log.info(
             "No hay corrida previa. Usando ventana inicial de %s días (desde %s).",
@@ -360,14 +285,16 @@ def run_ingest(
     max_date_seen = since
     try:
         for page_num, page in enumerate(client.fetch_pages(where_clause), start=1):
+            db.upsert_records(conn, page)
             for record in page:
-                upsert_contrato(conn, record)
                 record_date = record.get(DATE_FIELD)
                 if record_date and record_date > max_date_seen:
                     max_date_seen = record_date
             conn.commit()
             total += len(page)
             log.info("Página %s: %s registros procesados (total: %s)", page_num, len(page), total)
+            if progress_cb:
+                progress_cb(total)
     except Exception:
         log.exception("La ingesta falló a mitad de camino. No se actualiza el cutoff.")
         conn.close()
@@ -383,6 +310,7 @@ def run_ingest(
         log.info("No hay registros nuevos desde %s.", since)
 
     conn.close()
+    return total
 
 
 # ---------------------------------------------------------------------------

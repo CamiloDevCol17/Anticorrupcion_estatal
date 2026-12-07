@@ -20,7 +20,11 @@ from datetime import datetime
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-DB_PATH = Path(__file__).parent / 'secop.db'
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from db import resolve_db_path  # noqa: E402
+
+DB_PATH = resolve_db_path()  # misma base que la API (respeta SECOP_DB_PATH)
 RUES_API_BASE = "https://www.rues.org.co/api"
 BATCH_SIZE = 50      # Providers per batch
 RATE_LIMIT_SECS = 1.2  # Seconds to wait between requests (respect rate limiting)

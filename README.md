@@ -9,12 +9,17 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 ## 📂 Estructura del proyecto
 
 ```
+├── analizar.py                    # ⭐ Análisis masivo en un comando: descarga/importa → 20 reglas → reportes CSV
 ├── main.py                        # Ingesta incremental de contratos SECOP II (Socrata API)
 ├── estadisticas.py                # Consultas rápidas de verificación sobre la base local
 ├── analyze_irregularities.py      # Análisis exploratorio de patrones de irregularidad
 ├── backend/
 │   ├── api.py                     # API REST (FastAPI) — dashboard + motor de alertas
-│   ├── irregularity_engine.py     # Motor de detección: 15 reglas de riesgo
+│   ├── db.py                      # Esquema, migraciones y normalización de registros SECOP
+│   ├── irregularity_engine.py     # Motor de detección: 20 reglas de riesgo + puntaje combinado
+│   ├── importer.py                # Importación masiva de CSV/JSON propios o exportados de datos.gov.co
+│   ├── reports.py                 # Priorización, rankings y exportación CSV
+│   ├── demo_data.py               # Contratos sintéticos con anomalías plantadas (pruebas / demo)
 │   ├── enrich_rues.py             # Enriquecimiento con datos de RUES (Cámara de Comercio)
 │   ├── ingest_procesos.py         # Ingesta de procesos SECOP II (ventanas de licitación)
 │   └── requirements.txt          # Dependencias Python
@@ -22,7 +27,84 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 │   ├── index.html                 # Dashboard — interfaz de expediente digital
 │   ├── apps.js                    # Lógica del dashboard (Chart.js + fetch a la API)
 │   └── styles.css                 # Estilos (tema gaceta/expediente oficial)
+├── tests/                         # Pruebas automáticas (pytest)
 └── .gitignore
+```
+
+## ⚡ Análisis automático de muchos contratos
+
+Vigía está pensado para que **no tengas que revisar contratos uno por uno**:
+
+1. **Descarga automática**: al arrancar la API, si la base está vacía descarga los últimos 30 días de SECOP II y los analiza. Luego repite la sincronización **cada 6 horas** (configurable con `VIGIA_AUTO_SYNC_HOURS`; `0` la apaga).
+2. **Análisis en lote**: las 20 reglas recorren toda la base en streaming. Referencia: ~10 s para 200.000 contratos en un equipo normal.
+3. **Puntaje combinado**: cada contrato recibe un puntaje 0–100 (`100·(1 − Π(1 − sᵢ/100))`), así muchas alertas leves no superan a una crítica.
+4. **Cola de revisión**: los contratos se ordenan por **prioridad = riesgo × log10(valor)**: primero lo que es riesgoso *y* caro.
+5. **Reportes listos para Excel**: CSV con separador `;` y la explicación de cada hallazgo.
+
+### Desde la línea de comandos (sin navegador)
+
+```bash
+# Descargar lo nuevo de SECOP II, analizar y generar reportes en reportes/<fecha>/
+python analizar.py
+
+# Primera vez: últimos 90 días de un departamento
+python analizar.py --dias 90 --departamento "Antioquia"
+
+# Analizar tus propios archivos (CSV exportados de datos.gov.co, separador , o ;, o JSON)
+python analizar.py --importar mis_contratos/*.csv --sin-descarga
+
+# Probar sin internet con 50.000 contratos sintéticos
+python analizar.py --demo 50000 --sin-descarga --db-path demo.db
+```
+
+Archivos generados: `contratos_prioritarios.csv` (riesgo alto/crítico con hallazgos explicados), `todos_con_alertas.csv`, `ranking_proveedores.csv`, `ranking_entidades.csv`, `resumen.txt` y `resumen.json`.
+
+Para que corra solo todos los días sin la API, prográmalo con cron (Linux/macOS) o el Programador de tareas (Windows), por ejemplo:
+
+```bash
+0 6 * * * cd /ruta/Anticorrupcion_estatal && python analizar.py >> analisis.log 2>&1
+```
+
+### Desde el dashboard
+
+- **Revisar primero**: los 15 contratos con mayor prioridad y sus hallazgos; clic para ver el detalle.
+- **Proveedores / Entidades en riesgo**: rankings por contratos de riesgo alto y valor comprometido (clic para filtrar).
+- **Filtros** por nivel de riesgo, regla y orden (prioridad, puntaje, valor, fecha).
+- **Importar archivo**: sube un CSV/JSON y se analiza automáticamente.
+- **Actualizar SECOP**: sincroniza con barra de progreso real.
+- **Exportar CSV** en cada sección, respetando los filtros activos.
+
+### Calibrar las reglas sin tocar código
+
+Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
+
+```json
+{
+  "rules": {
+    "R3_FIRMA_FIN_SEMANA": {"enabled": false},
+    "R13_DESAJUSTE_GEOGRAFICO": {"score_factor": 0.5}
+  },
+  "umbral_directa_alto": 300000000,
+  "ley_garantias": [{"desde": "2026-01-31", "hasta": "2026-06-21", "eleccion": "Presidencial 2026"}]
+}
+```
+
+### Variables de entorno
+
+| Variable | Uso | Defecto |
+|---|---|---|
+| `SECOP_DB_PATH` | Ruta de la base SQLite | `backend/secop.db` |
+| `SECOP_KEY_ID` / `SECOP_KEY_SECRET` | Credenciales Socrata (más cuota) | — |
+| `VIGIA_AUTO_SYNC_HOURS` | Frecuencia de sincronización automática | `6` |
+| `VIGIA_INITIAL_DAYS` | Días a descargar con base vacía | `30` |
+| `VIGIA_RULES_CONFIG` | JSON de calibración de reglas | — |
+| `VIGIA_DISABLE_BACKGROUND` | `1` desactiva tareas en segundo plano | — |
+
+### Pruebas
+
+```bash
+pip install -r backend/requirements.txt -r requirements-dev.txt
+python -m pytest tests -q
 ```
 
 ## 🚀 Instalación y uso
@@ -36,7 +118,6 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 
 ```bash
 pip install -r backend/requirements.txt
-pip install requests
 ```
 
 ### 3. Ingesta de datos (contratos SECOP II)
@@ -92,7 +173,7 @@ O accede a la documentación interactiva: **http://127.0.0.1:8001/docs**
 
 ---
 
-## 🔍 Reglas de detección de irregularidades (15 reglas)
+## 🔍 Reglas de detección de irregularidades (20 reglas)
 
 | ID | Regla | Severidad | Qué detecta |
 |----|-------|-----------|-------------|
@@ -110,7 +191,14 @@ O accede a la documentación interactiva: **http://127.0.0.1:8001/docs**
 | R12 | Ejecución corta + valor alto | 🔴 Crítica | Contratos >$100M con <30 días de ejecución |
 | R13 | Desajuste geográfico | 🟠 Media | Contratista domiciliado fuera de la región de la entidad |
 | R14 | Empresa nueva | 🔴 Crítica | Empresa creada <6 meses antes de obtener el contrato (requiere RUES) |
-| R15 | Ventana de licitación corta | 🔴 Crítica | <3 días entre publicación y cierre del proceso (requiere Procesos) |
+| R15 | Ventana de licitación corta / oferente único | 🔴 Crítica | ≤3 días entre publicación y cierre, o un solo oferente en proceso competitivo (requiere Procesos) |
+| R16 | Pagos mayores al valor | 🔴 Crítica | El valor pagado supera el valor del contrato |
+| R17 | Representante legal compartido | 🔴 Alta | Proveedores distintos con el mismo representante legal en la misma entidad |
+| R18 | Contratos simultáneos | 🟠 Media/Alta | Persona natural con 3+ contratos cuyas ejecuciones se traslapan |
+| R19 | Ley de Garantías | 🟠 Media | Contratación directa durante la restricción de la Ley 996 de 2005 (verificar excepciones) |
+| R20 | Objeto repetido en ráfaga | 🟠 Media | 3+ contratos con objeto idéntico en 60 días en la misma entidad |
+
+Cambios de calibración frente a la versión anterior (menos falsos positivos): R4 también detecta proveedores con ≥40% del valor de la entidad; R5 distingue errores leves de "hechos cumplidos" (>30 días); R7 usa mediana/MAD sobre log10(valor) en lugar de media+3σ; R9 y R13 bajan a severidad baja/media (anticipos y proveedores de Bogotá son comunes); R11 solo cuenta contratación directa.
 
 ---
 
@@ -128,12 +216,21 @@ O accede a la documentación interactiva: **http://127.0.0.1:8001/docs**
 | GET | `/api/contratos/{id}` | Detalle de un contrato |
 | GET | `/api/contratos/{id}/alertas` | Alertas de un contrato específico |
 | GET | `/api/stats/irregularidades` | Resumen de alertas detectadas |
-| POST | `/api/scan/run` | Ejecutar escaneo completo de irregularidades |
+| POST | `/api/scan/run` | Ejecutar escaneo completo (`?background=true` para segundo plano) |
+| POST | `/api/ingest/run` | Descargar de SECOP II y analizar, en segundo plano |
+| POST | `/api/import` | Subir CSV/JSON de contratos y analizarlos |
+| GET | `/api/jobs/actual` | Progreso de la sincronización/análisis en curso |
+| GET | `/api/riesgo/contratos` | Cola de revisión priorizada (con alertas) |
+| GET | `/api/riesgo/proveedores` | Ranking de proveedores por riesgo |
+| GET | `/api/riesgo/entidades` | Ranking de entidades por riesgo |
+| GET | `/api/reglas` | Catálogo de reglas y alertas por regla |
+| GET | `/api/export/contratos.csv` | Exportar contratos con hallazgos (filtros `nivel`, `regla`, `orden`) |
+| GET | `/api/export/proveedores.csv` / `entidades.csv` | Exportar rankings |
 | GET | `/api/departamentos` | Lista de departamentos |
 | GET | `/api/municipios` | Lista de municipios (filtrable por depto) |
 | GET | `/api/enriquecimiento/status` | Estado de enriquecimiento RUES y procesos |
 
-Todos los endpoints de stats aceptan filtros: `q`, `departamento`, `municipio`, `modalidad`, `fecha_inicio`, `fecha_fin`.
+Todos los endpoints aceptan filtros: `q` (entidad, proveedor, NIT, id u objeto), `departamento`, `municipio`, `modalidad`, `fecha_inicio`, `fecha_fin`. `/api/contratos` además acepta `nivel`, `regla` y `orden`.
 
 ---
 

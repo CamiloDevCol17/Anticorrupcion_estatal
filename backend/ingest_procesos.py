@@ -25,7 +25,11 @@ from datetime import datetime
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-DB_PATH = Path(__file__).parent / 'secop.db'
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from db import resolve_db_path  # noqa: E402
+
+DB_PATH = resolve_db_path()  # misma base que la API (respeta SECOP_DB_PATH)
 
 # Socrata SODA API - SECOP II Processes dataset
 SECOP_PROCESOS_API = "https://www.datos.gov.co/resource/p6dx-8zbt.json"
