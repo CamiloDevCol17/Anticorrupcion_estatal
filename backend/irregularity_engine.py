@@ -257,6 +257,12 @@ def _is_in(modalidad: str | None, options: tuple[str, ...]) -> bool:
     return (modalidad or "").strip().lower() in options
 
 
+def sin_convocatoria(modalidad: str | None) -> bool:
+    """Contratación directa o de régimen especial: no hay convocatoria pública, así que no hay
+    ventana de ofertas ni oferentes que medir (R15 no aplica)."""
+    return _is_in(modalidad, DIRECTA) or (modalidad or "").strip().lower().startswith(("contratación régimen", "contratacion regimen"))
+
+
 def load_config() -> dict[str, Any]:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     path = os.environ.get("VIGIA_RULES_CONFIG")
@@ -695,8 +701,7 @@ class IrregularityEngine:
                FROM contratos c JOIN procesos p ON c.proceso_de_compra = p.proceso_de_compra""",
         ):
             modalidad = r["modalidad_de_contratacion"]
-            directa = _is_in(modalidad, DIRECTA) or (modalidad or "").strip().lower().startswith(("contratación régimen", "contratacion regimen"))
-            if directa:
+            if sin_convocatoria(modalidad):
                 continue  # sin convocatoria pública no hay ventana ni oferentes que medir
             minima = _is_in(modalidad, MINIMA)
             dp, dc = _d(r["fecha_publicacion"]), _d(r["fecha_cierre"])

@@ -272,7 +272,11 @@ def test_ingesta_procesos_solo_de_los_contratos_locales(tmp_path, monkeypatch):
     path = tmp_path / "p.db"
     conn = db.connect(path)
     db.init_schema(conn)
-    db.upsert_records(conn, [_rec(i, proceso_de_compra=f"CO1.BDOS.{i}") for i in range(1, 6)])
+    db.upsert_records(conn, [_rec(i, proceso_de_compra=f"CO1.BDOS.{i}") for i in range(1, 6)] + [
+        # Sin convocatoria pública: R15 no los evalúa, así que no se descargan.
+        _rec(8, proceso_de_compra="CO1.BDOS.8", modalidad_de_contratacion="Contratación directa"),
+        _rec(9, proceso_de_compra="CO1.BDOS.9", modalidad_de_contratacion="Contratación régimen especial"),
+    ])
     conn.commit()
     conn.close()
     monkeypatch.setattr(ingest_procesos, "DB_PATH", path)
@@ -292,9 +296,10 @@ def test_ingesta_procesos_solo_de_los_contratos_locales(tmp_path, monkeypatch):
                           "adjudicado": "No"})
         return filas
 
-    res = ingest_procesos.ingest_contratos(abrir=abrir, pausa=0)
+    res = ingest_procesos.ingest_contratos(abrir=abrir, hilos=1)
     assert res == {"pedidos": 5, "encontrados": 4, "fallidos": 0}
     assert [len(p) for p in pedidos] == [2, 2, 1]  # lotes de LOTE_IDS identificadores, sin el dataset completo
+    assert not {"CO1.BDOS.8", "CO1.BDOS.9"} & {i for p in pedidos for i in p}
     conn = db.connect(path)
     assert tuple(conn.execute("SELECT fecha_cierre, numero_oferentes FROM procesos WHERE proceso_de_compra='CO1.BDOS.1'"
                               ).fetchone()) == ("2025-04-10", 3)
@@ -302,10 +307,10 @@ def test_ingesta_procesos_solo_de_los_contratos_locales(tmp_path, monkeypatch):
 
     # Al volver a ejecutarlo solo pide lo que falta; con refrescar vuelve a pedir todo.
     pedidos.clear()
-    ingest_procesos.ingest_contratos(abrir=abrir, pausa=0)
+    ingest_procesos.ingest_contratos(abrir=abrir, hilos=1)
     assert pedidos == [["CO1.BDOS.5"]]
     pedidos.clear()
-    assert ingest_procesos.ingest_contratos(refrescar=True, abrir=abrir, pausa=0)["pedidos"] == 5
+    assert ingest_procesos.ingest_contratos(refrescar=True, abrir=abrir, hilos=3)["pedidos"] == 5
 
 
 # ---------------------------------------------------------------------------

@@ -337,7 +337,9 @@ python main.py --departamento "Antioquia"
 
 ```bash
 # Descargar los procesos de licitación de tus contratos (habilita regla R15).
-# Solo pide los que faltan, por lotes: ~500 contratos en unos segundos. Si se interrumpe, se vuelve a ejecutar.
+# Solo pide los que faltan y solo los que tienen convocatoria pública (la directa y el régimen especial,
+# más del 90 % de los contratos, no tienen ventana de ofertas): 20.000 contratos en unos 10 segundos.
+# Si se interrumpe (Ctrl+C), se vuelve a ejecutar y sigue. --hilos N cambia las consultas simultáneas (4).
 python backend/ingest_procesos.py
 # --refrescar vuelve a pedir también los que ya tienes; --todo baja el dataset completo (más de 9 millones de filas, horas)
 

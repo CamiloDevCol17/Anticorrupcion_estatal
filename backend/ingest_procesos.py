@@ -14,9 +14,10 @@ Uso:
     python ingest_procesos.py --todo --limit 5000 # Solo las primeras 5000 filas (pruebas)
     python ingest_procesos.py --todo --resume     # Reanudar una descarga completa interrumpida
 
-Por defecto se consultan los procesos por lotes de identificadores (id_del_portafolio), así que
-el tiempo depende de cuántos contratos tienes, no del tamaño del dataset. Si se interrumpe, al
-volver a ejecutarlo sigue con los que faltan.
+Por defecto se consultan, por lotes de identificadores (id_del_portafolio) y con varias consultas
+a la vez, solo los procesos con convocatoria pública de tus contratos: la contratación directa y la
+de régimen especial (más del 90 % de los contratos) no tienen ventana de ofertas ni oferentes, y la
+regla R15 no las mira. Si se interrumpe (Ctrl+C), al volver a ejecutarlo sigue con los que faltan.
 """
 
 import sqlite3
@@ -25,6 +26,7 @@ import urllib.request
 import urllib.error
 import time
 import argparse
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturoTimeout
 from pathlib import Path
 from datetime import datetime
 
@@ -34,6 +36,7 @@ from datetime import datetime
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from db import resolve_db_path  # noqa: E402
+from irregularity_engine import sin_convocatoria  # noqa: E402
 
 DB_PATH = resolve_db_path()  # misma base que la API (respeta SECOP_DB_PATH)
 
@@ -41,6 +44,7 @@ DB_PATH = resolve_db_path()  # misma base que la API (respeta SECOP_DB_PATH)
 SECOP_PROCESOS_API = "https://www.datos.gov.co/resource/p6dx-8zbt.json"
 PAGE_SIZE = 5000  # Max allowed by Socrata
 LOTE_IDS = 250    # identificadores por consulta (la URL queda por debajo de 8 KB)
+HILOS = 4         # consultas simultáneas a datos.gov.co
 
 FIELD_MAP = {
     # Campo de p6dx-8zbt → columna local (verificado contra /api/views/p6dx-8zbt.json, dic. 2026)
@@ -294,50 +298,74 @@ def guardar(rows: list) -> None:
 
 
 def pendientes(refrescar: bool = False) -> list:
-    """Procesos de los contratos locales que faltan (o que se bajaron con la versión vieja,
-    sin la columna 'adjudicado'). Con refrescar=True, todos los de los contratos."""
+    """Procesos con convocatoria pública de los contratos locales que faltan (o que se bajaron con
+    la versión vieja, sin la columna 'adjudicado'). Con refrescar=True, todos los de esos contratos."""
     filtro = "" if refrescar else "AND (p.proceso_de_compra IS NULL OR p.adjudicado IS NULL)"
+    ids = set()
     with get_connection() as conn:
-        return [r[0] for r in conn.execute(f"""
-            SELECT DISTINCT c.proceso_de_compra
-            FROM contratos c LEFT JOIN procesos p ON p.proceso_de_compra = c.proceso_de_compra
-            WHERE c.proceso_de_compra IS NOT NULL AND c.proceso_de_compra != '' {filtro}
-            ORDER BY c.proceso_de_compra""")]
+        for proceso, modalidad in conn.execute(f"""
+                SELECT DISTINCT c.proceso_de_compra, c.modalidad_de_contratacion
+                FROM contratos c LEFT JOIN procesos p ON p.proceso_de_compra = c.proceso_de_compra
+                WHERE c.proceso_de_compra IS NOT NULL AND c.proceso_de_compra != '' {filtro}"""):
+            if not sin_convocatoria(modalidad):  # R15 no evalúa directa ni régimen especial
+                ids.add(proceso)
+    return sorted(ids)
 
 
-def ingest_contratos(refrescar: bool = False, abrir=None, pausa: float = 0.3) -> dict:
-    """Descarga solo los procesos de los contratos que ya están en la base."""
+def _bajar_lote(lote: list, abrir=None):
+    """(filas, None) o (None, último error) tras tres intentos."""
+    error = None
+    for intento in range(3):
+        try:
+            return fetch_por_ids(lote, abrir), None
+        except Exception as e:  # red, cuota o error temporal del portal
+            error = e
+            if intento < 2:
+                time.sleep(5 * (intento + 1))
+    return None, error
+
+
+def _esperar(futuro):
+    # Espera con tiempo límite para que Ctrl+C funcione también en Windows.
+    while True:
+        try:
+            return futuro.result(timeout=0.5)
+        except FuturoTimeout:
+            continue
+
+
+def ingest_contratos(refrescar: bool = False, abrir=None, hilos: int = HILOS) -> dict:
+    """Descarga solo los procesos (con convocatoria pública) de los contratos que ya están en la base."""
     ensure_table()
     ids = pendientes(refrescar)
-    lotes = (len(ids) + LOTE_IDS - 1) // LOTE_IDS
-    print(f"🌐 {len(ids):,} procesos de tus contratos por descargar ({lotes:,} consultas a datos.gov.co).")
-    encontrados = fallidos = 0
-    for n, i in enumerate(range(0, len(ids), LOTE_IDS), 1):
-        lote = ids[i:i + LOTE_IDS]
-        print(f"  📥 Lote {n:,}/{lotes:,} ({i + len(lote):,} de {len(ids):,})...", end='', flush=True)
-        records = None
-        for intento in range(3):
-            try:
-                records = fetch_por_ids(lote, abrir)
-                break
-            except Exception as e:  # red, cuota o error temporal del portal
-                print(f" ❌ {e}", end='', flush=True)
-                if intento < 2:
-                    time.sleep(5 * (intento + 1))
-        if records is None:
-            fallidos += len(lote)
-            print(" ⏭️  se omite (vuelve a ejecutar el script para reintentarlo)")
-            continue
-        rows = [r for r in (parse_record(x) for x in records) if r is not None]
-        guardar(rows)
-        hallados = len({r['proceso_de_compra'] for r in rows} & set(lote))
-        encontrados += hallados
-        print(f" ✅ {hallados} encontrados")
-        if pausa and n < lotes:
-            time.sleep(pausa)
+    lotes = [ids[i:i + LOTE_IDS] for i in range(0, len(ids), LOTE_IDS)]
+    print(f"🌐 {len(ids):,} procesos con convocatoria pública por descargar "
+          f"({len(lotes):,} consultas, {max(1, hilos)} a la vez). La contratación directa no se descarga: R15 no la usa.")
+    encontrados = fallidos = hechos = 0
+    ex = ThreadPoolExecutor(max_workers=max(1, hilos))
+    futuros = [ex.submit(_bajar_lote, lote, abrir) for lote in lotes]
+    try:
+        for n, (lote, futuro) in enumerate(zip(lotes, futuros), 1):
+            records, error = _esperar(futuro)
+            hechos += len(lote)
+            prefijo = f"  📥 Lote {n:,}/{len(lotes):,} ({hechos:,} de {len(ids):,})..."
+            if records is None:
+                fallidos += len(lote)
+                print(f"{prefijo} ❌ {error} — se omite (vuelve a ejecutar el script para reintentarlo)")
+                continue
+            rows = [r for r in (parse_record(x) for x in records) if r is not None]
+            guardar(rows)
+            hallados = len({r['proceso_de_compra'] for r in rows} & set(lote))
+            encontrados += hallados
+            print(f"{prefijo} ✅ {hallados} encontrados")
+    except KeyboardInterrupt:
+        print("\n⏹️  Detenido. Lo descargado quedó guardado: vuelve a ejecutar el script para seguir.")
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise SystemExit(130)
+    ex.shutdown()
     no_publicados = len(ids) - encontrados - fallidos
     if no_publicados > 0:
-        print(f"ℹ️  {no_publicados:,} contratos no tienen proceso en el dataset (p. ej. algunos de régimen especial).")
+        print(f"ℹ️  {no_publicados:,} procesos no aparecen en el dataset de datos.gov.co.")
     resumen()
     return {"pedidos": len(ids), "encontrados": encontrados, "fallidos": fallidos}
 
@@ -370,10 +398,11 @@ if __name__ == '__main__':
                         help='Descargar el dataset completo (más de 9 millones de filas; tarda horas)')
     parser.add_argument('--refrescar', action='store_true',
                         help='Volver a descargar también los procesos que ya están en la base')
+    parser.add_argument('--hilos', type=int, default=HILOS, help=f'Consultas simultáneas (por defecto {HILOS})')
     parser.add_argument('--limit', type=int, default=None, help='Con --todo: límite de registros a descargar')
     parser.add_argument('--resume', action='store_true', help='Con --todo: reanudar ingesta incompleta')
     args = parser.parse_args()
     if args.todo:
         ingest(limit_total=args.limit, resume=args.resume)
     else:
-        ingest_contratos(refrescar=args.refrescar)
+        ingest_contratos(refrescar=args.refrescar, hilos=args.hilos)
