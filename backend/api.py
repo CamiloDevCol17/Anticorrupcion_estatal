@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -798,7 +799,7 @@ def _lanzar_ia(rid: int, contrato: dict[str, Any], docs: list[dict[str, Any]], p
 
     def run() -> None:
         try:
-            data = revision_ia.revisar(contrato, docs, pistas)
+            data = revision_ia.verificar_citas(revision_ia.revisar(contrato, docs, pistas), docs)
             uso = data.get("_uso", {})
             with get_db() as conn:
                 revision.actualizar_ia(conn, rid, "listo", data, None, uso.get("modelo"), uso.get("costo_usd"))
@@ -900,6 +901,55 @@ def get_revision(rid: int) -> dict[str, Any]:
         rev["ia_estado"] = "error"
         rev["ia_error"] = "El análisis se interrumpió (¿se reinició el servidor?). Vuelve a lanzarlo."
     return rev
+
+
+class RespuestaManualIn(BaseModel):
+    texto: str
+
+
+@app.get("/api/revisiones/{rid}/paquete.md")
+def paquete_revision(rid: int) -> Response:
+    """Expediente listo para subirlo a claude.ai y analizarlo con el plan de Claude del usuario (sin la API de pago)."""
+    with get_db() as conn:
+        rev = revision.obtener(conn, rid)
+        if not rev:
+            raise HTTPException(status_code=404, detail="Revisión no encontrada")
+        contrato = _contrato(conn, rev["id_contrato"])
+        docs = revision.cargar_documentos(conn, rid)
+    texto = revision_ia.paquete_manual(contrato, docs, rev["hallazgos"])
+    return _attachment(texto.encode("utf-8"), "text/markdown; charset=utf-8",
+                       f"expediente_{docgen._slug(rev['id_contrato'], 40)}_{rid}.md")
+
+
+@app.get("/api/revisiones/{rid}/archivos/{indice}")
+def archivo_revision(rid: int, indice: int) -> Response:
+    """Documento escaneado o imagen original, para adjuntarlo junto con el expediente en claude.ai."""
+    with get_db() as conn:
+        r = revision.archivo(conn, rid, indice)
+    if not r:
+        raise HTTPException(status_code=404, detail="Archivo no disponible")
+    nombre, media, data = r
+    seguro = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(nombre.replace("\\", "/")).name).strip("_")[:120] or f"documento_{indice}"
+    return _attachment(data, media or "application/octet-stream", seguro)
+
+
+@app.post("/api/revisiones/{rid}/ia-manual")
+def revision_ia_manual(rid: int, req: RespuestaManualIn) -> dict[str, Any]:
+    """Guarda el análisis hecho en claude.ai: valida el JSON pegado y comprueba cada cita contra los documentos."""
+    if len(req.texto) > 3_000_000:
+        raise HTTPException(status_code=400, detail="El texto pegado es demasiado largo.")
+    if rid in _IA_EN_CURSO:
+        raise HTTPException(status_code=409, detail="Hay un análisis con IA en curso para esta revisión; espera a que termine.")
+    try:
+        data = revision_ia.leer_respuesta(req.texto)
+    except revision_ia.RevisionIAError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_db() as conn:
+        if not revision.obtener(conn, rid):
+            raise HTTPException(status_code=404, detail="Revisión no encontrada")
+        revision_ia.verificar_citas(data, revision.cargar_documentos(conn, rid))
+        revision.actualizar_ia(conn, rid, "listo", data, None, revision_ia.MODELO_MANUAL, 0.0)
+        return revision.obtener(conn, rid)
 
 
 @app.get("/api/contratos/{id_contrato}/revisiones")

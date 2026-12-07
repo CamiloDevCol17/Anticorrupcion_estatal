@@ -16,10 +16,15 @@ EJEMPLOS
     #   expedientes/CO1.PCCNTR.123456/...   expedientes/CO1.PCCNTR.789012/...
     python revisar.py --carpeta expedientes
 
-    # Intentar traer los documentos de SECOP II (experimental) y analizar con IA
+    # Intentar traer los documentos de SECOP II (experimental) y analizar con IA (API de pago)
     python revisar.py CO1.PCCNTR.123456 --secop --ia
 
-Informes en reportes/revisiones/ (o --salida).
+    # Preparar cada expediente para analizarlo GRATIS con tu plan de Claude (Pro, Max…) en claude.ai
+    python revisar.py --carpeta expedientes --paquete
+
+Informes en reportes/revisiones/ (o --salida). Con --paquete también queda un expediente_<ID>.md por contrato
+(y los escaneados en expediente_<ID>_escaneados/): súbelos a claude.ai, copia la respuesta y pégala en el
+panel, en «Revisar documentos» del contrato.
 """
 
 from __future__ import annotations
@@ -43,7 +48,22 @@ import secop_docs  # noqa: E402
 log = logging.getLogger("vigia")
 
 
-def revisar_contrato(conn, id_contrato: str, rutas: list[Path], secop: bool, ia: bool, salida: Path) -> dict | None:
+def escribir_paquete(contrato: dict, docs: list[dict], pistas: list[dict], salida: Path) -> Path:
+    """Expediente para claude.ai (+ escaneados aparte), para analizarlo con el plan de Claude del usuario."""
+    slug = docgen._slug(contrato["id_contrato"], 60)
+    destino = salida / f"expediente_{slug}.md"
+    destino.write_text(revision_ia.paquete_manual(contrato, docs, pistas), encoding="utf-8")
+    escaneados = [d for d in docs if d.get("binario")]
+    if escaneados:
+        carpeta = salida / f"expediente_{slug}_escaneados"
+        carpeta.mkdir(exist_ok=True)
+        for d in escaneados:
+            (carpeta / Path(d["nombre"].replace("\\", "/")).name).write_bytes(d["binario"])
+    return destino
+
+
+def revisar_contrato(conn, id_contrato: str, rutas: list[Path], secop: bool, ia: bool, salida: Path,
+                     paquete: bool = False) -> dict | None:
     row = conn.execute("SELECT * FROM contratos WHERE id_contrato = ?", (id_contrato,)).fetchone()
     if row is None:
         log.error("%s: no está en la base (descárgalo o impórtalo primero con analizar.py).", id_contrato)
@@ -69,7 +89,7 @@ def revisar_contrato(conn, id_contrato: str, rutas: list[Path], secop: bool, ia:
         est = revision_ia.estimar(docs)
         log.info("%s: análisis con IA (~%s tokens, ≈ US$%s)…", id_contrato, f"{est['tokens_aprox']:,}", est["costo_aprox_usd"])
         try:
-            data = revision_ia.revisar(contrato, docs, res["hallazgos"])
+            data = revision_ia.verificar_citas(revision_ia.revisar(contrato, docs, res["hallazgos"]), docs)
             uso = data["_uso"]
             revision.actualizar_ia(conn, rid, "listo", data, None, uso["modelo"], uso["costo_usd"])
             log.info("%s: IA lista (costo US$%.2f).", id_contrato, uso["costo_usd"])
@@ -80,6 +100,8 @@ def revisar_contrato(conn, id_contrato: str, rutas: list[Path], secop: bool, ia:
     rev = revision.obtener(conn, rid)
     salida.mkdir(parents=True, exist_ok=True)
     (salida / f"revision_{docgen._slug(id_contrato, 60)}.docx").write_bytes(docgen.informe_revision(contrato, rev))
+    if paquete:
+        log.info("%s: expediente para claude.ai en %s", id_contrato, escribir_paquete(contrato, docs, res["hallazgos"], salida))
     return rev
 
 
@@ -90,7 +112,9 @@ def main(argv=None) -> int:
     p.add_argument("archivos", nargs="*", help="Archivos del contrato (admite comodines)")
     p.add_argument("--carpeta", help="Carpeta con una subcarpeta por contrato (el nombre de la subcarpeta es el ID)")
     p.add_argument("--secop", action="store_true", help="Intentar descargar los documentos de SECOP II (experimental)")
-    p.add_argument("--ia", action="store_true", help="Además, análisis profundo con IA (requiere ANTHROPIC_API_KEY)")
+    p.add_argument("--ia", action="store_true", help="Además, análisis profundo con la API de Anthropic (de pago; requiere credencial)")
+    p.add_argument("--paquete", action="store_true",
+                   help="Dejar cada expediente listo para analizarlo gratis con tu plan de Claude en claude.ai")
     p.add_argument("--db-path", default=None)
     p.add_argument("--salida", default=str(ROOT / "reportes" / "revisiones"))
     args = p.parse_args(argv)
@@ -120,7 +144,7 @@ def main(argv=None) -> int:
     resumen = []
     try:
         for idc, rutas in trabajos:
-            rev = revisar_contrato(conn, idc, rutas, args.secop, args.ia, salida)
+            rev = revisar_contrato(conn, idc, rutas, args.secop, args.ia, salida, args.paquete)
             if rev:
                 altos = [h["titulo"] for h in revision.hallazgos_finales(rev) if h["severidad"] == "alta"]
                 resumen.append((idc, rev["nivel"], len(rev["hallazgos"]), altos))
@@ -132,6 +156,9 @@ def main(argv=None) -> int:
     for idc, nivel, n, altos in sorted(resumen, key=lambda r: orden.get(r[1], 3)):
         print(f"  [{nivel:>5}] {idc}: {n} hallazgo(s)" + (f" — {'; '.join(altos[:3])}" if altos else ""))
     print(f"\nInformes en Word: {salida}")
+    if args.paquete:
+        print("Expedientes para claude.ai: súbelos (con sus escaneados) a https://claude.ai, copia la respuesta y pégala en el")
+        print("panel, en «Revisar documentos» del contrato. Así el análisis profundo no tiene costo adicional.")
     print("Los hallazgos ya quedaron en la base: aparecen en el panel y en las peticiones de cada caso.")
     return 0
 
