@@ -44,7 +44,11 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, Response  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
+from pydantic import BaseModel  # noqa: E402
+
+import casos  # noqa: E402
 import db  # noqa: E402
+import docgen  # noqa: E402
 import importer  # noqa: E402
 import reports  # noqa: E402
 from irregularity_engine import RULES, IrregularityEngine  # noqa: E402
@@ -624,6 +628,85 @@ def export_ranking(tipo: str, f: Filters = Depends(), limit: int = Query(1000, g
     with get_db() as conn:
         rows = reports.ranking(conn, "proveedor" if tipo == "proveedores" else "entidad", where_sql, params, limit)
     return _csv_response(reports.to_csv(rows), f"ranking_{tipo}")
+
+
+# ---------------------------------------------------------------------------
+# Casos listos para radicar y generación de documentos
+# ---------------------------------------------------------------------------
+
+class Peticionario(BaseModel):
+    nombre: str | None = None
+    cedula: str | None = None
+    ciudad: str | None = None
+    correo: str | None = None
+    direccion: str | None = None
+    telefono: str | None = None
+
+
+class DocumentoRequest(BaseModel):
+    tipo: str = "peticion_entidad"
+    peticionario: Peticionario | None = None
+
+
+class PaqueteRequest(BaseModel):
+    limit: int = 20
+    solidez_min: str | None = None
+    peticionario: Peticionario | None = None
+
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+TIPOS_DOCUMENTO = {"peticion_entidad", "solicitud_contraloria", "solicitud_procuraduria", "solicitud_fiscalia", "solicitud_transparencia"}
+
+
+def _attachment(content: bytes, media: str, filename: str) -> Response:
+    return Response(content=content, media_type=media, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/casos")
+def list_casos(
+    f: Filters = Depends(),
+    limit: int = Query(30, ge=1, le=500),
+    solidez_min: str | None = Query(None, pattern="^(debil|media|fuerte)$"),
+) -> list[dict[str, Any]]:
+    """Casos (entidad + proveedor) con evidencia agrupada, ordenados por solidez y prioridad."""
+    where_sql, params = f.where()
+    with get_db() as conn:
+        return casos.list_cases(conn, where_sql, params, limit, solidez_min)
+
+
+@app.get("/api/casos/{case_id}")
+def get_caso(case_id: str) -> dict[str, Any]:
+    with get_db() as conn:
+        case = casos.get_case(conn, case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Caso no encontrado (¿se volvió a ejecutar el análisis?)")
+    return case
+
+
+@app.post("/api/casos/{case_id}/documento")
+def documento_caso(case_id: str, req: DocumentoRequest) -> Response:
+    """Genera el Word para radicar: petición a la entidad o solicitud ante un órgano de control."""
+    if req.tipo not in TIPOS_DOCUMENTO:
+        raise HTTPException(status_code=400, detail=f"Tipo no válido. Opciones: {sorted(TIPOS_DOCUMENTO)}")
+    with get_db() as conn:
+        case = casos.get_case(conn, case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Caso no encontrado")
+    content = docgen.documento(case, req.tipo, req.peticionario.model_dump() if req.peticionario else None)
+    name = f"{req.tipo}_{docgen._slug(case['entidad'], 30)}_{case_id}.docx"
+    return _attachment(content, DOCX_MIME, name)
+
+
+@app.post("/api/casos/paquete")
+def paquete_casos(req: PaqueteRequest, f: Filters = Depends()) -> Response:
+    """ZIP con guía de radicación, documentos por caso y archivo de seguimiento."""
+    where_sql, params = f.where()
+    with get_db() as conn:
+        cases = casos.full_cases(conn, where_sql, params, max(1, min(req.limit, 200)), req.solidez_min)
+    if not cases:
+        raise HTTPException(status_code=404, detail="No hay casos con estos filtros. ¿Ya se ejecutó el análisis?")
+    content = docgen.paquete(cases, req.peticionario.model_dump() if req.peticionario else None)
+    return _attachment(content, "application/zip", f"vigia_casos_{datetime.now():%Y%m%d_%H%M}.zip")
 
 
 @app.get("/api/enriquecimiento/status")

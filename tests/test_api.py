@@ -96,3 +96,18 @@ def test_importacion_archivo(client):
 def test_path_traversal_bloqueado(client):
     r = client.get("/..%2F..%2Fbackend%2Fapi.py")
     assert "FastAPI" not in r.text
+
+
+def test_casos_api_y_documentos(client):
+    cases = client.get("/api/casos", params={"limit": 5}).json()
+    assert cases and {"id", "solidez", "autoridades", "resumen"} <= set(cases[0])
+    cid = cases[0]["id"]
+    det = client.get(f"/api/casos/{cid}").json()
+    assert det["ruta"] and det["hallazgos"]
+    r = client.post(f"/api/casos/{cid}/documento", json={"tipo": "peticion_entidad", "peticionario": {"nombre": "Ana Prueba"}})
+    assert r.status_code == 200 and r.content[:2] == b"PK" and "attachment" in r.headers["content-disposition"]
+    assert client.post(f"/api/casos/{cid}/documento", json={"tipo": "otro"}).status_code == 400
+    assert client.post("/api/casos/xxxx/documento", json={"tipo": "peticion_entidad"}).status_code == 404
+    z = client.post("/api/casos/paquete", json={"limit": 3})
+    assert z.status_code == 200 and z.content[:2] == b"PK"
+    assert client.post("/api/casos/paquete", params={"departamento": "NoExiste"}, json={"limit": 3}).status_code == 404

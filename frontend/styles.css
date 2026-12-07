@@ -685,3 +685,32 @@ tr.is-clickable { cursor: pointer; }
 .modal { max-width: 720px; }
 .modal__ctx { font-size: 12px; color: var(--slate); margin: 0 0 14px; }
 .dossier__head { gap: 12px; }
+
+
+/* ===================== CASOS PARA RADICAR ===================== */
+.mini-select { background: var(--ink); color: var(--text-hi); border: 1px solid var(--line-dark); font-size: 11px; padding: 4px 6px; }
+.pet-form { margin: 0 16px 12px; font-size: 12px; color: var(--slate); }
+.pet-form summary { cursor: pointer; padding: 6px 0; color: var(--gold); }
+.pet-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 14px; margin: 8px 0; }
+.pet-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.pet-grid input { background: var(--ink); color: var(--text-hi); border: 1px solid var(--line-dark); padding: 6px 8px; font-size: 13px; text-transform: none; }
+.casos-list { padding: 0 16px 16px; display: grid; gap: 10px; }
+.caso { border: 1px solid var(--line-dark); border-left: 3px solid var(--slate); padding: 12px 14px; background: rgba(255,255,255,0.02); }
+.caso--fuerte { border-left-color: #E05545; }
+.caso--media { border-left-color: #D4A838; }
+.caso--debil { border-left-color: #6E9C6B; }
+.caso__head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.caso__title { font-family: var(--font-display); font-size: 15px; margin: 0; }
+.caso__meta { font-family: var(--font-mono); font-size: 11px; color: var(--slate); }
+.caso__resumen { font-size: 12.5px; color: var(--text-hi); margin: 6px 0 8px; line-height: 1.45; }
+.caso__actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.solidez { font-family: var(--font-mono); font-size: 10px; font-weight: 600; padding: 2px 7px; text-transform: uppercase; border: 1px solid; }
+.solidez--fuerte { color: #E05545; border-color: rgba(224,85,69,.5); }
+.solidez--media { color: #D4A838; border-color: rgba(212,168,56,.5); }
+.solidez--debil { color: #6E9C6B; border-color: rgba(110,156,107,.5); }
+.ruta { list-style: none; padding: 0; margin: 10px 0; }
+.ruta li { border-left: 2px solid var(--line-dark); padding: 4px 0 10px 12px; margin-left: 6px; font-size: 13px; }
+.ruta__paso { font-family: var(--font-mono); font-size: 11px; color: var(--gold); }
+.ruta__detalle { color: var(--slate); font-size: 12px; margin-top: 3px; }
+.modal h4 { font-family: var(--font-display); margin: 16px 0 6px; font-size: 15px; }
+@media (max-width: 860px) { .pet-grid { grid-template-columns: 1fr 1fr; } }
