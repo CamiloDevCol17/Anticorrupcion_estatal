@@ -36,6 +36,9 @@ PETICIONARIO_CAMPOS = {
 }
 
 
+_XML_INVALIDO = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
 def _money(v: float | None) -> str:
     return f"${(v or 0):,.0f}".replace(",", ".")
 
@@ -57,6 +60,7 @@ class Doc:
     def _runs(text: str, bold: bool = False, size: int | None = None) -> str:
         """Texto con marcadores [CAMPO] resaltados en amarillo."""
         out = []
+        text = _XML_INVALIDO.sub(" ", text)
         for part in re.split(r"(\[[A-ZÁÉÍÓÚÑ ]+\])", text):
             if not part:
                 continue
@@ -171,12 +175,37 @@ def _hechos(case: dict[str, Any]) -> list[str]:
     for h in hallazgos_relevantes(case):
         evid = " / ".join(e.rstrip(".") for e in h["evidencia"][:3])
         hechos.append(f"{h['nombre']}. {h['explicacion']} Datos observados en SECOP II: {evid}.")
+    hechos.extend(_hechos_revision(case))
     hechos.append(
         "Estas observaciones provienen exclusivamente del análisis de datos abiertos publicados por la propia entidad. "
         "Pueden obedecer a errores de registro; por ello se solicita su verificación y no constituyen una acusación "
         "contra ninguna persona."
     )
     return hechos
+
+
+def _cita(e: dict[str, Any], n: int = 260) -> str:
+    frag = re.sub(r"\s+", " ", e.get("fragmento") or "").strip()
+    if len(frag) > n:
+        frag = frag[:n].rsplit(" ", 1)[0] + "…"
+    pag = f", pág. {e['pagina']}" if e.get("pagina") not in (None, "", "s/p") else ""
+    return f"documento «{e.get('documento')}»{pag}: «{frag}»" if frag else f"documento «{e.get('documento')}»{pag}"
+
+
+def _hechos_revision(case: dict[str, Any]) -> list[str]:
+    """Hallazgos de la revisión de los documentos del contrato (si el usuario la hizo)."""
+    out = []
+    for rd in case.get("revision_documental") or []:
+        for h in rd["hallazgos"][:6]:
+            if h.get("codigo") == "DOCUMENTOS_FALTANTES":
+                continue
+            evid = "; ".join(_cita(e) for e in (h.get("evidencia") or [])[:2])
+            out.append(f"Revisión de los documentos del contrato {rd['id_contrato']} — {h['titulo']}. {h['detalle']}"
+                       + (f" Soporte: {evid}." if evid else ""))
+    if out:
+        out.insert(0, "Adicionalmente, revisé los documentos del expediente contractual disponibles y observé lo siguiente, "
+                      "que solicito verificar:")
+    return out
 
 
 def _anexo(doc: Doc, case: dict[str, Any]) -> None:
@@ -273,6 +302,8 @@ def solicitud_autoridad(case: dict[str, Any], autoridad: str, peticionario: dict
     normas = []
     for h in hallazgos_relevantes(case):
         normas.extend(h["normas"])
+    for rd in case.get("revision_documental") or []:
+        normas.extend(h["norma"] for h in rd["hallazgos"] if h.get("norma"))
     normas = list(dict.fromkeys(normas))
     if normas:
         d.p("II. NORMAS QUE PODRÍAN ESTAR COMPROMETIDAS", bold=True)
@@ -285,10 +316,14 @@ def solicitud_autoridad(case: dict[str, Any], autoridad: str, peticionario: dict
         "Que se me informe el número de radicado y el trámite dado a esta solicitud.",
     ])
     d.p("IV. PRUEBAS", bold=True)
-    d.items([
+    pruebas = [
         "Relación de contratos y enlaces de consulta pública en SECOP II (Anexo 1).",
         "Copia del derecho de petición radicado ante la entidad y de su respuesta, si la hubo. [Adjuntar si aplica]",
-    ])
+    ]
+    if case.get("revision_documental"):
+        pruebas.append("Informe de revisión de los documentos del expediente contractual, con las citas de cada hallazgo. "
+                       "[Adjuntar el informe descargado de Vigía]")
+    d.items(pruebas)
     if autoridad == "fiscalia":
         d.p("Manifiesto que los hechos aquí narrados se fundamentan exclusivamente en información pública disponible en el "
             "SECOP II y que no he presentado otra denuncia por los mismos hechos.")
@@ -380,3 +415,63 @@ def paquete(cases: list[dict[str, Any]], peticionario: dict[str, Any] | None = N
                                 "", "", c["vence_respuesta"] if paso["autoridad"] == "entidad" else "", "", ""])
         z.writestr("seguimiento.csv", seguimiento.getvalue())
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Informe de la revisión documental
+# ---------------------------------------------------------------------------
+
+def informe_revision(contrato: dict[str, Any], rev: dict[str, Any]) -> bytes:
+    """Informe en Word de la revisión de documentos de un contrato (sirve como anexo)."""
+    d = Doc()
+    d.p("INFORME DE REVISIÓN DOCUMENTAL", bold=True, align="center", size=28)
+    d.p(f"Contrato {contrato.get('id_contrato')} · revisión del {rev.get('creado', '')[:10]}", align="center", after=240)
+    d.table(["Dato (SECOP II)", "Valor"], [
+        ["Entidad", contrato.get("nombre_entidad") or ""],
+        ["Contratista", f"{contrato.get('proveedor_adjudicado') or ''} ({contrato.get('documento_proveedor') or ''})"],
+        ["Valor", _money(contrato.get("valor_del_contrato"))],
+        ["Modalidad", contrato.get("modalidad_de_contratacion") or ""],
+        ["Firma / inicio / fin", f"{(contrato.get('fecha_de_firma') or '')[:10]} / {(contrato.get('fecha_inicio') or '')[:10]} / {(contrato.get('fecha_fin') or '')[:10]}"],
+        ["Objeto", (contrato.get("objeto_del_contrato") or "")[:400]],
+    ], [2400, 6600])
+    ia = rev.get("ia") if rev.get("ia_estado") == "listo" else None
+    d.p("Resumen", bold=True)
+    d.p(ia["resumen"] if ia else rev.get("resumen", ""))
+    if ia:
+        d.p("Análisis con IA de los documentos", bold=True)
+        for i, h in enumerate(ia.get("hallazgos", []), 1):
+            d.p(f"{i}. {h['titulo']} (severidad {h['severidad']}, etapa {h['etapa']})", bold=True, after=60)
+            d.p(h["descripcion"], after=60)
+            for e in h.get("evidencia", [])[:4]:
+                d.p("• " + _cita({"documento": e["documento"], "pagina": e.get("pagina"), "fragmento": e["cita"]}, 400), indent=360, after=40, size=20)
+            if h.get("norma"):
+                d.p(f"Norma relacionada: {h['norma']}", size=20, after=40)
+            if h.get("pregunta"):
+                d.p(f"Pregunta para la entidad: {h['pregunta']}", size=20, after=160)
+        if ia.get("pistas_descartadas"):
+            d.p("Pistas automáticas descartadas por el análisis", bold=True)
+            d.items([f"{x['codigo']}: {x['motivo']}" for x in ia["pistas_descartadas"]], numbered=False)
+    d.p("Verificaciones automáticas", bold=True)
+    for i, h in enumerate(rev.get("hallazgos", []), 1):
+        d.p(f"{i}. {h['titulo']} (severidad {h['severidad']})", bold=True, after=60)
+        d.p(h["detalle"], after=60)
+        for e in (h.get("evidencia") or [])[:4]:
+            d.p("• " + _cita(e, 400), indent=360, after=40, size=20)
+        if h.get("norma"):
+            d.p(f"Norma relacionada: {h['norma']}", size=20, after=40)
+        if h.get("pregunta"):
+            d.p(f"Pregunta para la entidad: {h['pregunta']}", size=20, after=160)
+    faltantes = list(dict.fromkeys((rev.get("faltantes") or []) + ((ia or {}).get("documentos_faltantes") or [])))
+    if faltantes:
+        d.p("Documentos que no se encontraron entre los revisados", bold=True)
+        d.items(faltantes, numbered=False)
+    d.p("Documentos revisados", bold=True)
+    d.table(["Archivo", "Tipo detectado", "Págs.", "Lectura"],
+            [[x["nombre"][:70], x.get("tipo_nombre") or "", str(x.get("paginas") or ""),
+              "Sí" if x.get("legible") else (x.get("nota") or "No")[:80]] for x in rev.get("documentos", [])],
+            [3600, 2600, 700, 2100])
+    if rev.get("ia_modelo"):
+        d.p(f"Análisis con IA realizado con el modelo {rev['ia_modelo']}.", size=18)
+    d.p("Este informe se generó automáticamente a partir de los documentos suministrados. Los hallazgos son indicios que "
+        "ameritan verificación y no constituyen acusación contra ninguna persona. Verifique cada cita en el documento original.", size=18)
+    return d.to_bytes()

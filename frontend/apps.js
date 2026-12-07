@@ -5,6 +5,8 @@
 // detalle de hallazgos, importación de archivos y sincronización con progreso.
 // =====================================================================
 
+window.VIGIA_JS_VERSION = "4"; // debe coincidir con index.html (detecta caché vieja)
+
 let API_BASE = "http://127.0.0.1:8001";
 
 const COLORS = {
@@ -25,6 +27,9 @@ const state = {
   filters: emptyFilters(),
   charts: {},
   rules: {},
+  modalBack: null,
+  pollTimer: null,
+  iaEstado: null,
 };
 
 function emptyFilters() {
@@ -320,47 +325,216 @@ function docTypesFor(autoridades) {
   return ["peticion_entidad", ...autoridades.filter((a) => a !== "entidad").map((a) => `solicitud_${a}`)];
 }
 
+const ESTADOS = {
+  nuevo: "Sin revisar",
+  en_revision: "En revisión",
+  descartado: "Descartado (falso positivo)",
+  peticion_radicada: "Petición radicada",
+  respuesta_recibida: "Respuesta recibida",
+  escalado: "Radicado ante órgano de control",
+  cerrado: "Cerrado",
+};
+
+async function apiSend(method, path, body) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Error ${res.status}`);
+  return data;
+}
+
+function estadoBadge(seg) {
+  const estado = seg ? seg.estado : "nuevo";
+  let extra = "";
+  if (seg && seg.fecha_vence && ["peticion_radicada", "escalado"].includes(estado)) {
+    extra = seg.vencido
+      ? ` · <strong>plazo vencido el ${fmtDate(seg.fecha_vence)}</strong>`
+      : ` · responden a más tardar el ${fmtDate(seg.fecha_vence)}`;
+  }
+  return `<span class="estado estado--${estado}${seg && seg.vencido ? " estado--vencido" : ""}">${escapeHtml(ESTADOS[estado] || estado)}${extra}</span>`;
+}
+
+async function loadSeguimiento() {
+  const box = document.getElementById("seg-resumen");
+  if (!box) return;
+  try {
+    const r = await apiGet("/api/seguimiento");
+    const n = r.por_estado || {};
+    const chip = (estado, label, value, cls = "") =>
+      `<button class="seg-chip ${cls}" data-filtro-estado="${estado}" type="button"><strong>${fmtNum(value)}</strong> ${label}</button>`;
+    const alertas = (r.alertas || [])
+      .slice(0, 5)
+      .map(
+        (a) =>
+          `<li><button class="link-btn" data-caso="${escapeHtml(a.case_id)}">${escapeHtml(truncate(a.entidad, 40))} → ${escapeHtml(truncate(a.proveedor, 40))}</button>
+           ${a.vencido ? `<span class="estado estado--vencido">venció el ${fmtDate(a.fecha_vence)}</span>` : `<span class="estado">vence el ${fmtDate(a.fecha_vence)}</span>`}
+           ${a.radicado_numero ? `<span class="caso__meta">radicado ${escapeHtml(a.radicado_numero)}</span>` : ""}</li>`
+      )
+      .join("");
+    box.innerHTML = `
+      <div class="seg-chips">
+        <span class="seg-label">Mi seguimiento:</span>
+        ${chip("en_curso", "en curso", r.en_curso)}
+        ${chip("peticion_radicada", "peticiones radicadas", n.peticion_radicada || 0)}
+        ${chip("respuesta_recibida", "con respuesta", n.respuesta_recibida || 0)}
+        ${chip("escalado", "ante órganos de control", n.escalado || 0)}
+        ${chip("vencidos", "plazos vencidos", r.vencidos, r.vencidos ? "seg-chip--alerta" : "")}
+        ${chip("descartado", "descartados", n.descartado || 0)}
+        <a class="btn btn--small btn--ghost" href="${API_BASE}/api/seguimiento.csv">Exportar seguimiento (CSV)</a>
+      </div>
+      ${alertas ? `<ul class="seg-alertas">${alertas}</ul>` : ""}`;
+  } catch (err) {
+    box.innerHTML = "";
+  }
+}
+
 async function loadCasos() {
   const box = document.getElementById("casos-list");
   const solidez = document.getElementById("casos-solidez").value;
-  const cases = await apiGet(`/api/casos${buildQuery({ ...baseFilterParams(), limit: 15, solidez_min: solidez })}`);
+  const estado = document.getElementById("casos-estado").value;
+  box.innerHTML = `<p class="panel__note">Cargando casos…</p>`;
+  loadSeguimiento();
+  let cases;
+  try {
+    cases = await apiGet(`/api/casos${buildQuery({ ...baseFilterParams(), limit: 15, solidez_min: solidez, estado })}`);
+  } catch (err) {
+    box.innerHTML = `<p class="panel__note">No se pudieron cargar los casos: ${escapeHtml(err.message)}</p>`;
+    return;
+  }
   if (!cases.length) {
-    box.innerHTML = `<p class="panel__note">No hay casos con estos filtros (¿ya se ejecutó el análisis?).</p>`;
+    const msg = estado === "activos" || estado === "todos" ? "No hay casos con estos filtros (¿ya se ejecutó el análisis?)." : "No hay casos en este estado.";
+    box.innerHTML = `<p class="panel__note">${msg}</p>`;
     return;
   }
   box.innerHTML = cases
     .map(
       (c, i) => `
-    <div class="caso caso--${c.solidez}">
+    <div class="caso caso--${c.solidez}${c.seguimiento && c.seguimiento.estado === "descartado" ? " caso--descartado" : ""}">
       <div class="caso__head">
         <p class="caso__title">${String(i + 1).padStart(2, "0")}. ${escapeHtml(c.entidad)} → ${escapeHtml(truncate(c.proveedor, 70))}</p>
         <span class="caso__meta"><span class="solidez solidez--${c.solidez}">evidencia ${c.solidez}</span> · ${fmtNum(c.num_contratos)} contrato(s) · ${fmtCOP(c.valor_total)}</span>
       </div>
+      <p class="caso__estado">${estadoBadge(c.seguimiento)}</p>
       <p class="caso__resumen">${escapeHtml(c.resumen)}</p>
       <div>${c.reglas.map((r) => `<span class="rule-chip">${escapeHtml(r.nombre)}</span>`).join("")}</div>
       <div class="caso__actions">
-        <button class="btn btn--small" data-caso="${c.id}">Ver caso y ruta</button>
+        <button class="btn btn--small" data-caso="${c.id}">Ver caso, ruta y seguimiento</button>
+        <button class="btn btn--small btn--ghost" data-revisar="${escapeHtml(c.contratos_ids[0])}" data-revisar-caso="${c.id}" title="Revisar los documentos del contrato principal">Revisar documentos</button>
         ${docTypesFor(c.autoridades)
           .map((t) => `<button class="btn btn--small btn--ghost" data-doc="${t}" data-caso-doc="${c.id}">${DOC_LABEL[t]} (.docx)</button>`)
           .join("")}
+        <select class="mini-select" data-estado-rapido="${c.id}" aria-label="Cambiar estado">
+          ${Object.entries(ESTADOS)
+            .map(([k, v]) => `<option value="${k}"${(c.seguimiento ? c.seguimiento.estado : "nuevo") === k ? " selected" : ""}>${v}</option>`)
+            .join("")}
+        </select>
       </div>
     </div>`
     )
     .join("");
 }
 
+async function cambiarEstado(caseId, estado, el) {
+  try {
+    if (el) el.disabled = true;
+    await apiSend("PUT", `/api/casos/${encodeURIComponent(caseId)}/seguimiento`, { estado });
+    await loadCasos();
+  } catch (err) {
+    alert("No se pudo guardar: " + err.message);
+  } finally {
+    if (el) el.disabled = false;
+  }
+}
+
+function seguimientoForm(c) {
+  const s = c.seguimiento || { estado: "nuevo", historial: [] };
+  const opts = (sel, pairs) => pairs.map(([k, v]) => `<option value="${k}"${sel === k ? " selected" : ""}>${escapeHtml(v)}</option>`).join("");
+  const ante = [["", "—"], ...c.autoridades.map((a) => [a, AUT_LABEL[a] || a])];
+  return `
+    <h4>Seguimiento</h4>
+    <form class="seg-form" data-seg-form="${c.id}">
+      <label>Estado<select name="estado">${opts(s.estado, Object.entries(ESTADOS))}</select></label>
+      <label>Radicado ante<select name="radicado_ante">${opts(s.radicado_ante || "", ante)}</select></label>
+      <label>Número de radicado<input name="radicado_numero" value="${escapeHtml(s.radicado_numero || "")}" placeholder="p. ej. 2026-ER-001234" /></label>
+      <label>Fecha de radicado<input name="fecha_radicado" type="date" value="${escapeHtml(s.fecha_radicado || "")}" /></label>
+      <label>Vence la respuesta<input name="fecha_vence" type="date" value="${escapeHtml(s.fecha_vence || "")}" title="Se calcula sola: 10 días hábiles ante la entidad, 15 ante otros" /></label>
+      <label class="seg-form__notas">Notas<textarea name="notas" rows="2" placeholder="Qué respondieron, qué falta, por qué lo descartas…">${escapeHtml(s.notas || "")}</textarea></label>
+      <div class="seg-form__actions">
+        <button class="btn btn--small btn--primary" type="submit">Guardar seguimiento</button>
+        <span class="caso__meta" data-seg-msg>${s.vencido ? "⚠ El plazo de respuesta venció: puedes presentar tutela por violación del derecho de petición o escalar el caso." : ""}</span>
+      </div>
+    </form>
+    ${
+      s.historial && s.historial.length
+        ? `<details class="seg-historial"><summary>Historial (${s.historial.length})</summary><ul>${s.historial
+            .map((h) => `<li><span class="caso__meta">${escapeHtml(h.fecha.replace("T", " "))}</span> ${escapeHtml(h.detalle)}</li>`)
+            .join("")}</ul></details>`
+        : ""
+    }`;
+}
+
+async function guardarSeguimiento(form) {
+  const caseId = form.dataset.segForm;
+  const data = {};
+  new FormData(form).forEach((v, k) => (data[k] = String(v).trim()));
+  // Si cambió la fecha de radicado o ante quién, el servidor recalcula el vencimiento
+  const prev = form.dataset.prevVence;
+  if (data.fecha_vence === prev) delete data.fecha_vence;
+  const msg = form.querySelector("[data-seg-msg]");
+  try {
+    const s = await apiSend("PUT", `/api/casos/${encodeURIComponent(caseId)}/seguimiento`, data);
+    msg.textContent = `Guardado. ${s.fecha_vence ? `La respuesta vence el ${fmtDate(s.fecha_vence)}.` : ""}`;
+    form.querySelector("[name=fecha_vence]").value = s.fecha_vence || "";
+    form.dataset.prevVence = s.fecha_vence || "";
+    loadCasos();
+  } catch (err) {
+    msg.textContent = "No se pudo guardar: " + err.message;
+  }
+}
+
+function revisionCasoHtml(c) {
+  const revs = c.revision_documental || [];
+  const porContrato = Object.fromEntries(revs.map((r) => [r.id_contrato, r]));
+  const filas = c.contratos
+    .slice(0, 12)
+    .map((x) => {
+      const r = porContrato[x.id_contrato];
+      const estado = r
+        ? `<span class="nivel nivel--${r.nivel}">revisado: ${r.hallazgos.length} hallazgo(s)${r.con_ia ? " · con IA" : ""}</span>`
+        : `<span class="caso__meta">sin revisar</span>`;
+      return `<tr><td>${escapeHtml(x.id_contrato)}</td><td>${fmtCOP(x.valor_del_contrato)}</td><td>${estado}</td>
+        <td><button class="btn btn--small" data-revisar="${escapeHtml(x.id_contrato)}" data-revisar-caso="${c.id}">${r ? "Ver / repetir" : "Revisar documentos"}</button></td></tr>`;
+    })
+    .join("");
+  return `
+    <h4>Revisión automática de documentos</h4>
+    <p class="ruta__detalle">Sube los documentos de cada contrato (o deja que Vigía intente traerlos de SECOP II): se leen todos, se buscan irregularidades y los hallazgos entran solos en la petición y las denuncias.</p>
+    <table class="compact"><thead><tr><th>Contrato</th><th>Valor</th><th>Revisión</th><th></th></tr></thead><tbody>${filas}</tbody></table>
+    ${c.contratos.length > 12 ? `<p class="ruta__detalle">Se muestran 12 de ${c.contratos.length} contratos.</p>` : ""}
+    ${revs
+      .filter((r) => r.hallazgos.length)
+      .map((r) => `<p class="ruta__detalle"><strong>${escapeHtml(r.id_contrato)}:</strong> ${r.hallazgos.slice(0, 4).map((h) => escapeHtml(h.titulo)).join(" · ")}</p>`)
+      .join("")}`;
+}
+
 async function openCaso(id) {
   const modal = document.getElementById("alert-modal");
   const body = document.getElementById("modal-body");
   document.getElementById("modal-title").textContent = "Caso para radicar";
+  setModalWide(true);
+  state.modalBack = null;
   body.innerHTML = `<p class="modal__ctx">Cargando…</p>`;
   modal.classList.add("is-open");
   try {
     const c = await apiGet(`/api/casos/${encodeURIComponent(id)}`);
     body.innerHTML = `
-      <p><span class="solidez solidez--${c.solidez}">evidencia ${c.solidez}</span> &nbsp; <span class="caso__meta">${fmtNum(c.num_contratos)} contrato(s) · ${fmtCOP(c.valor_total)}</span></p>
+      <p><span class="solidez solidez--${c.solidez}">evidencia ${c.solidez}</span> &nbsp; <span class="caso__meta">${fmtNum(c.num_contratos)} contrato(s) · ${fmtCOP(c.valor_total)}</span> &nbsp; ${estadoBadge(c.seguimiento)}</p>
       <p class="caso__resumen">${escapeHtml(c.resumen)}</p>
-      <h4>Qué se encontró</h4>
+      ${seguimientoForm(c)}
+      <h4>Qué se encontró en los datos de SECOP II</h4>
       ${c.hallazgos
         .map(
           (h) => `
@@ -373,6 +547,7 @@ async function openCaso(id) {
         </div>`
         )
         .join("")}
+      ${revisionCasoHtml(c)}
       <h4>Ruta recomendada</h4>
       <ol class="ruta">
         ${c.ruta
@@ -384,15 +559,230 @@ async function openCaso(id) {
           .join("")}
       </ol>
       <h4>Antes de radicar (2 minutos)</h4>
-      <p class="ruta__detalle">Abre uno de estos enlaces y confirma que el valor, las fechas y el proveedor coinciden con lo que dice el documento. Si es un error evidente de registro, no radiques.</p>
+      <p class="ruta__detalle">Abre uno de estos enlaces y confirma que el valor, las fechas y el proveedor coinciden con lo que dice el documento. Si es un error evidente de registro, marca el caso como «Descartado».</p>
       ${c.contratos
         .filter((x) => x.urlproceso)
         .slice(0, 6)
         .map((x) => `<p class="ruta__detalle"><a class="link-out" href="${escapeHtml(x.urlproceso)}" target="_blank" rel="noopener">${escapeHtml(x.id_contrato)} · ${fmtCOP(x.valor_del_contrato)} →</a></p>`)
         .join("")}
       <p class="modal__ctx">Documentos orientativos generados a partir de datos públicos; no constituyen acusación ni reemplazan la asesoría jurídica. La personería municipal puede orientarte gratis.</p>`;
+    const form = body.querySelector("[data-seg-form]");
+    if (form) form.dataset.prevVence = (c.seguimiento && c.seguimiento.fecha_vence) || "";
   } catch (err) {
     body.innerHTML = `<p class="modal__ctx">No se pudo cargar el caso: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+// ---------------------------------------------------------------------
+// Revisión automática de documentos
+// ---------------------------------------------------------------------
+
+const SEV_CLASS = { alta: "critica", media: "media", baja: "baja" };
+const NIVEL_LABEL = { alto: "Preocupación alta", critico: "Preocupación crítica", medio: "Preocupación media", bajo: "Sin hallazgos graves" };
+
+function setModalWide(on) {
+  document.querySelector("#alert-modal .modal").classList.toggle("is-wide", !!on);
+}
+
+function hallazgoHtml(h) {
+  const evid = (h.evidencia || [])
+    .slice(0, 4)
+    .map(
+      (e) =>
+        `<blockquote class="cita"><span class="cita__src">${escapeHtml(e.documento)}${e.pagina && e.pagina !== "s/p" ? ` · pág. ${escapeHtml(e.pagina)}` : ""}</span>${escapeHtml(e.fragmento || e.cita || "")}</blockquote>`
+    )
+    .join("");
+  return `
+    <div class="alert-card alert-card--${SEV_CLASS[h.severidad] || "baja"}">
+      <div class="alert-card__header"><span class="alert-card__rule">${escapeHtml(h.titulo)}</span><span class="alert-card__score">${escapeHtml(h.severidad)}${h.etapa ? ` · ${escapeHtml(h.etapa)}` : ""}</span></div>
+      <p class="alert-card__desc">${escapeHtml(h.detalle || h.descripcion || "")}</p>
+      ${evid}
+      ${h.norma ? `<p class="ruta__detalle"><em>Norma: ${escapeHtml(h.norma)}</em></p>` : ""}
+      ${h.pregunta ? `<p class="ruta__detalle">Pregunta para la entidad: ${escapeHtml(h.pregunta)}</p>` : ""}
+    </div>`;
+}
+
+function iaHtml(rev) {
+  const e = rev.ia_estado;
+  if (e === "no_solicitada" && state.iaEstado && !state.iaEstado.disponible) {
+    return `<div class="ia-box"><p class="ruta__detalle">Con IA, Vigía lee todo el expediente (incluidos escaneos), contrasta los documentos entre sí y confirma o descarta estas pistas. Para activarlo: ${escapeHtml(state.iaEstado.motivo || "")}</p></div>`;
+  }
+  if (e === "no_solicitada") {
+    return `<div class="ia-box"><p class="ruta__detalle">¿Quieres una lectura más profunda? La IA lee todo el expediente (incluidos escaneos), contrasta los documentos entre sí y confirma o descarta estas pistas.</p>
+      <button class="btn btn--small btn--primary" data-ia-run="${rev.id}">Analizar a fondo con IA</button> <span class="caso__meta" data-ia-costo></span></div>`;
+  }
+  if (e === "procesando") {
+    return `<div class="ia-box"><p><span class="spinner"></span> La IA está leyendo los documentos… puede tardar unos minutos. Puedes cerrar esta ventana: el resultado queda guardado.</p></div>`;
+  }
+  if (e === "no_disponible" || e === "error") {
+    return `<div class="ia-box ia-box--error"><p>${e === "error" ? "El análisis con IA falló" : "El análisis con IA no está activado"}: ${escapeHtml(rev.ia_error || "")}</p>
+      ${e === "error" ? `<button class="btn btn--small" data-ia-run="${rev.id}">Reintentar</button>` : ""}</div>`;
+  }
+  const ia = rev.ia || {};
+  return `
+    <div class="ia-box ia-box--ok">
+      <p><span class="nivel nivel--${escapeHtml(ia.nivel_preocupacion)}">${escapeHtml(NIVEL_LABEL[ia.nivel_preocupacion] || ia.nivel_preocupacion)}</span>
+        <span class="caso__meta"> · análisis con IA (${escapeHtml(rev.ia_modelo || "")}) · costo US$${(rev.ia_costo_usd || 0).toFixed(2)}</span></p>
+      <p class="caso__resumen">${escapeHtml(ia.resumen || "")}</p>
+      ${(ia.hallazgos || []).map(hallazgoHtml).join("") || `<p class="ruta__detalle">La IA no encontró irregularidades sustentadas en los documentos.</p>`}
+      ${
+        (ia.pistas_descartadas || []).length
+          ? `<details><summary class="caso__meta">Pistas automáticas que la IA descartó (${ia.pistas_descartadas.length})</summary>${ia.pistas_descartadas
+              .map((p) => `<p class="ruta__detalle"><strong>${escapeHtml(p.codigo)}:</strong> ${escapeHtml(p.motivo)}</p>`)
+              .join("")}</details>`
+          : ""
+      }
+      ${
+        (ia.preguntas_peticion || []).length
+          ? `<p class="ruta__detalle"><strong>Preguntas para la petición:</strong></p><ul class="ruta__detalle">${ia.preguntas_peticion.map((q) => `<li>${escapeHtml(q)}</li>`).join("")}</ul>`
+          : ""
+      }
+    </div>`;
+}
+
+function revisionHtml(rev) {
+  const docs = rev.documentos || [];
+  return `
+    <div class="rev-head">
+      <span class="nivel nivel--${rev.nivel}">${escapeHtml(NIVEL_LABEL[rev.nivel] || rev.nivel)}</span>
+      <span class="caso__meta">Revisión #${rev.id} · ${escapeHtml((rev.creado || "").replace("T", " "))} · ${docs.length} documento(s)</span>
+      <a class="btn btn--small" href="${API_BASE}/api/revisiones/${rev.id}/informe.docx">Descargar informe (.docx)</a>
+    </div>
+    <p class="caso__resumen">${escapeHtml(rev.resumen || "")}</p>
+    <h4>Análisis profundo con IA</h4>
+    <div data-ia-panel="${rev.id}">${iaHtml(rev)}</div>
+    <h4>Verificaciones automáticas (${(rev.hallazgos || []).length})</h4>
+    ${(rev.hallazgos || []).map(hallazgoHtml).join("") || `<p class="ruta__detalle">Sin hallazgos.</p>`}
+    <details class="rev-docs"><summary class="caso__meta">Documentos leídos (${docs.length})${rev.fuentes && rev.fuentes.length ? " y origen" : ""}</summary>
+      ${(rev.fuentes || []).map((f) => `<p class="ruta__detalle">• ${escapeHtml(f)}</p>`).join("")}
+      <table class="compact"><thead><tr><th>Archivo</th><th>Tipo detectado</th><th>Págs.</th><th>Lectura</th></tr></thead><tbody>
+      ${docs
+        .map(
+          (d) => `<tr><td>${escapeHtml(truncate(d.nombre, 60))}</td><td>${escapeHtml(d.tipo_nombre || "")}</td><td>${d.paginas || ""}</td>
+          <td>${d.legible ? "✓" : `<span class="caso__meta">${escapeHtml(d.nota || "no legible")}</span>`}</td></tr>`
+        )
+        .join("")}
+      </tbody></table>
+    </details>`;
+}
+
+async function openRevision(idContrato, caseId) {
+  const modal = document.getElementById("alert-modal");
+  const body = document.getElementById("modal-body");
+  document.getElementById("modal-title").textContent = `Revisión de documentos · ${idContrato}`;
+  setModalWide(true);
+  state.modalBack = caseId ? () => openCaso(caseId) : () => openAlerts(idContrato);
+  body.innerHTML = `<p class="modal__ctx">Cargando…</p>`;
+  modal.classList.add("is-open");
+  let ia = { disponible: false };
+  let revs = [];
+  let c = {};
+  try {
+    [ia, revs, c] = await Promise.all([
+      apiGet("/api/ia/estado").catch(() => ({ disponible: false, motivo: "No se pudo consultar" })),
+      apiGet(`/api/contratos/${encodeURIComponent(idContrato)}/revisiones`),
+      apiGet(`/api/contratos/${encodeURIComponent(idContrato)}/alertas`).then((d) => d.contrato || {}),
+    ]);
+  } catch (err) {
+    body.innerHTML = `<p class="modal__ctx">No se pudo cargar: ${escapeHtml(err.message)}</p>`;
+    return;
+  }
+  state.iaEstado = ia;
+  const precio = ia.precio_entrada_millon
+    ? `Costo aproximado con ${escapeHtml(ia.modelo)}: US$${ia.precio_entrada_millon} por millón de tokens leídos (≈ US$0,40–1 por un expediente de 150 páginas).`
+    : "";
+  const link = c.urlproceso ? `<a class="link-out" href="${escapeHtml(c.urlproceso)}" target="_blank" rel="noopener">Abrir el proceso en SECOP II →</a>` : "";
+  body.innerHTML = `
+    <button class="btn btn--small btn--ghost" data-back type="button">← Volver</button>
+    <p class="caso__meta" style="margin-top:10px">${escapeHtml(c.nombre_entidad || "")} → ${escapeHtml(c.proveedor_adjudicado || "")} · ${fmtCOP(c.valor_del_contrato)} · ${escapeHtml(c.modalidad_de_contratacion || "")}</p>
+    <form class="rev-form" id="rev-form" data-contrato="${escapeHtml(idContrato)}">
+      <p class="ruta__detalle">1. Trae los documentos del contrato: estudios previos, pliego o invitación, evaluación, contrato, pólizas, actas, informes de supervisión. ${link}</p>
+      <label class="rev-drop">
+        <input type="file" id="rev-files" multiple accept=".pdf,.docx,.xlsx,.txt,.csv,.html,.htm,.zip,.jpg,.jpeg,.png" />
+        <span>Arrastra aquí los archivos o haz clic para elegirlos (PDF, Word, Excel, ZIP). <span id="rev-files-count"></span></span>
+      </label>
+      <label class="rev-check"><input type="checkbox" id="rev-secop" ${c.urlproceso || c.proceso_de_compra ? "" : "disabled"} /> Intentar traerlos de SECOP II automáticamente (experimental: SECOP puede pedir captcha; si falla, súbelos tú).</label>
+      <label class="rev-check"><input type="checkbox" id="rev-ia" ${ia.disponible ? "" : "disabled"} /> 2. Además, análisis profundo con IA. ${ia.disponible ? precio : `<span class="caso__meta">No disponible: ${escapeHtml(ia.motivo || "")}</span>`}</label>
+      <button class="btn btn--primary" type="submit">Revisar documentos</button>
+      <span class="caso__meta" id="rev-msg"></span>
+    </form>
+    <div id="rev-result">${revs.length ? revisionHtml(revs[0]) : ""}</div>
+    ${revs.length > 1 ? `<p class="ruta__detalle">Revisiones anteriores: ${revs.slice(1).map((r) => `<button class="link-btn" data-rev-ver="${r.id}">#${r.id} (${escapeHtml(r.creado.slice(0, 10))})</button>`).join(" ")}</p>` : ""}
+    <p class="modal__ctx">La revisión busca indicios en el texto de los documentos: verifica cada cita en el original antes de usarla. No constituye acusación. Los hallazgos de la última revisión se incluyen automáticamente en la petición y las solicitudes del caso.</p>`;
+  if (revs.length && revs[0].ia_estado === "procesando") pollRevision(revs[0].id);
+}
+
+async function enviarRevision(form) {
+  const id = form.dataset.contrato;
+  const files = document.getElementById("rev-files").files;
+  const secop = document.getElementById("rev-secop").checked;
+  const ia = document.getElementById("rev-ia").checked;
+  const msg = document.getElementById("rev-msg");
+  if (!files.length && !secop) {
+    msg.textContent = "Elige los archivos o marca «traerlos de SECOP II».";
+    return;
+  }
+  const fd = new FormData();
+  Array.from(files).forEach((f) => fd.append("archivos", f, f.name));
+  const btn = form.querySelector("button[type=submit]");
+  btn.disabled = true;
+  msg.innerHTML = `<span class="spinner"></span> ${secop ? "Buscando documentos en SECOP II y leyendo…" : "Leyendo los documentos…"}`;
+  try {
+    const res = await fetch(`${API_BASE}/api/contratos/${encodeURIComponent(id)}/revision${buildQuery({ secop: secop || "", ia: ia || "" })}`, {
+      method: "POST",
+      body: fd,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Error ${res.status}`);
+    msg.textContent = data.ia_estimacion ? `Listo. Análisis con IA en curso (costo estimado ≈ US$${data.ia_estimacion.costo_aprox_usd}).` : "Listo.";
+    document.getElementById("rev-result").innerHTML = revisionHtml(data);
+    if (data.ia_estado === "procesando") pollRevision(data.id);
+  } catch (err) {
+    msg.textContent = "No se pudo revisar: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function lanzarIA(rid, btn) {
+  btn.disabled = true;
+  try {
+    const rev = await apiSend("POST", `/api/revisiones/${rid}/ia`);
+    const panel = document.querySelector(`[data-ia-panel="${rid}"]`);
+    if (panel) panel.innerHTML = iaHtml(rev);
+    pollRevision(rid);
+  } catch (err) {
+    alert("No se pudo iniciar el análisis con IA: " + err.message);
+    btn.disabled = false;
+  }
+}
+
+function pollRevision(rid) {
+  clearTimeout(state.pollTimer);
+  const tick = async () => {
+    const panel = document.querySelector(`[data-ia-panel="${rid}"]`);
+    if (!panel) return; // se cerró la ventana
+    try {
+      const rev = await apiGet(`/api/revisiones/${rid}`);
+      if (rev.ia_estado === "procesando") {
+        state.pollTimer = setTimeout(tick, 4000);
+        return;
+      }
+      panel.innerHTML = iaHtml(rev);
+    } catch (err) {
+      state.pollTimer = setTimeout(tick, 8000);
+    }
+  };
+  state.pollTimer = setTimeout(tick, 3000);
+}
+
+async function verRevision(rid) {
+  try {
+    const rev = await apiGet(`/api/revisiones/${rid}`);
+    document.getElementById("rev-result").innerHTML = revisionHtml(rev);
+    if (rev.ia_estado === "procesando") pollRevision(rid);
+  } catch (err) {
+    alert(err.message);
   }
 }
 
@@ -581,6 +971,8 @@ async function openAlerts(id) {
   const modal = document.getElementById("alert-modal");
   const body = document.getElementById("modal-body");
   document.getElementById("modal-title").textContent = `Contrato ${id}`;
+  setModalWide(false);
+  state.modalBack = null;
   body.innerHTML = `<p class="modal__ctx">Cargando…</p>`;
   modal.classList.add("is-open");
   try {
@@ -605,6 +997,10 @@ async function openAlerts(id) {
         <div style="grid-column:1/-1"><dt>Objeto</dt><dd>${escapeHtml(c.objeto_del_contrato || "—")}</dd></div>
       </dl>
       ${prov}${rues}
+      <div class="rev-cta">
+        <button class="btn btn--primary btn--small" data-revisar="${escapeHtml(id)}" type="button">Revisión automática de documentos</button>
+        <span class="ruta__detalle">Vigía lee los estudios previos, pliegos, contrato e informes de supervisión y te dice qué irregularidades encuentra, con la cita y la página.</span>
+      </div>
       ${
         d.alertas.length
           ? d.alertas
@@ -629,6 +1025,8 @@ async function openAlerts(id) {
 
 function closeModal() {
   document.getElementById("alert-modal").classList.remove("is-open");
+  clearTimeout(state.pollTimer);
+  state.modalBack = null;
 }
 
 // ---------------------------------------------------------------------
@@ -808,10 +1206,42 @@ function wireEvents() {
 
   loadPeticionario();
   document.getElementById("casos-solidez").addEventListener("change", loadCasos);
+  document.getElementById("casos-estado").addEventListener("change", loadCasos);
   document.getElementById("casos-zip").addEventListener("click", (e) => downloadZip(e.currentTarget));
 
   // Delegación: casos, documentos y detalle de alertas
   document.addEventListener("click", (e) => {
+    const back = e.target.closest("[data-back]");
+    if (back) {
+      if (state.modalBack) state.modalBack();
+      else closeModal();
+      return;
+    }
+    const rev = e.target.closest("[data-revisar]");
+    if (rev) {
+      openRevision(rev.dataset.revisar, rev.dataset.revisarCaso || null);
+      return;
+    }
+    const iaBtn = e.target.closest("[data-ia-run]");
+    if (iaBtn) {
+      lanzarIA(iaBtn.dataset.iaRun, iaBtn);
+      return;
+    }
+    const verRev = e.target.closest("[data-rev-ver]");
+    if (verRev) {
+      verRevision(verRev.dataset.revVer);
+      return;
+    }
+    const filtro = e.target.closest("[data-filtro-estado]");
+    if (filtro) {
+      const sel = document.getElementById("casos-estado");
+      const v = filtro.dataset.filtroEstado;
+      if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(ESTADOS[v] || v, v));
+      sel.value = v;
+      loadCasos();
+      document.getElementById("casos-panel").scrollIntoView({ behavior: "smooth" });
+      return;
+    }
     const docBtn = e.target.closest("[data-doc]");
     if (docBtn) {
       downloadDoc(docBtn.dataset.casoDoc, docBtn.dataset.doc, docBtn);
@@ -835,6 +1265,36 @@ function wireEvents() {
       document.querySelector(".dossier").scrollIntoView({ behavior: "smooth" });
     }
   });
+
+  document.addEventListener("change", (e) => {
+    const quick = e.target.closest("[data-estado-rapido]");
+    if (quick) cambiarEstado(quick.dataset.estadoRapido, quick.value, quick);
+    if (e.target.id === "rev-files") {
+      const n = e.target.files.length;
+      document.getElementById("rev-files-count").textContent = n ? `— ${n} archivo(s) elegido(s)` : "";
+    }
+  });
+  document.addEventListener("submit", (e) => {
+    if (e.target.id === "rev-form") {
+      e.preventDefault();
+      enviarRevision(e.target);
+    } else if (e.target.matches("[data-seg-form]")) {
+      e.preventDefault();
+      guardarSeguimiento(e.target);
+    }
+  });
+  ["dragover", "drop"].forEach((ev) =>
+    document.addEventListener(ev, (e) => {
+      const zone = e.target.closest && e.target.closest(".rev-drop");
+      if (!zone) return;
+      e.preventDefault();
+      if (ev === "drop" && e.dataTransfer.files.length) {
+        const input = document.getElementById("rev-files");
+        input.files = e.dataTransfer.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    })
+  );
 
   document.getElementById("modal-close").addEventListener("click", closeModal);
   document.getElementById("alert-modal").addEventListener("click", (e) => {
