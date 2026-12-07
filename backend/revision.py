@@ -223,6 +223,7 @@ def extract(nombre: str, data: bytes, _depth: int = 0) -> list[dict[str, Any]]:
                     out.extend(extract(info.filename, z.read(info), _depth + 1))
             return out
         if ext == ".pdf":
+            doc["_original"] = data  # para los pantallazos de las citas (capturas.py)
             doc["paginas"] = _pdf_pages(data)
             n = len(doc["paginas"]) or 1
             chars = sum(len(p.strip()) for p in doc["paginas"])
@@ -242,6 +243,7 @@ def extract(nombre: str, data: bytes, _depth: int = 0) -> list[dict[str, Any]]:
                 text = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", text)))
             doc["paginas"] = [text]
         elif ext in IMAGE_TYPES:
+            doc["_original"] = data
             doc["media_type"] = IMAGE_TYPES[ext]
             doc["binario"] = data
             doc["nota"] = "Imagen: no se lee automáticamente. El análisis con IA sí puede leerla."
@@ -638,8 +640,8 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
         if m:
             hallazgos.append(_h(
                 "PROPONENTE_UNICO", "Solo se presentó una oferta", "media",
-                "Un proceso con un único proponente no tuvo competencia real. Conviene revisar si los requisitos o los "
-                "plazos espantaron a otros interesados.",
+                "Un proceso con un único proponente no tuvo competencia real. Es necesario verificar si los requisitos o los "
+                "plazos desestimularon la participación de otros interesados.",
                 [t.cita(m.start(), m.end())], "Ley 80 de 1993, art. 24 y 30; Ley 1150 de 2007, art. 5.",
                 "¿Cuántos interesados descargaron el pliego o hicieron observaciones, y por qué solo hubo una oferta?"))
             break
@@ -763,7 +765,7 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
         hallazgos.append(_h(
             "DOCUMENTOS_FALTANTES", "Documentos que deberían existir y no están entre los revisados", "media" if criticos & set(faltantes) else "baja",
             "Según la modalidad del contrato deberían existir estos documentos: " + "; ".join(faltantes) + ". Si tampoco están "
-            "publicados en SECOP II, la entidad pudo incumplir el deber de publicidad; pídelos en la petición.",
+            "publicados en SECOP II, la entidad pudo incumplir el deber de publicidad, y deben requerirse a la entidad.",
             [], "Decreto 1082 de 2015, art. 2.2.1.1.1.7.1 (publicar en SECOP dentro de los 3 días siguientes a su expedición); Ley 1712 de 2014, art. 9 lit. e.",
             "Remitan copia de: " + "; ".join(faltantes) + ", e indiquen la fecha en que se publicaron en SECOP II."))
 
@@ -820,6 +822,9 @@ def init_tables(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    columnas = {r[1] for r in conn.execute("PRAGMA table_info(revision_textos)")}
+    if "sha256" not in columnas:  # huella del archivo original, para los pantallazos
+        conn.execute("ALTER TABLE revision_textos ADD COLUMN sha256 TEXT")
 
 
 def _now() -> str:
@@ -838,22 +843,37 @@ def guardar(conn: sqlite3.Connection, id_contrato: str, resultado: dict[str, Any
          json.dumps(fuentes, ensure_ascii=False), ia_estado),
     )
     rid = int(cur.lastrowid)
+    import capturas
+
+    for d in docs:
+        if d.get("_original") and not d.get("sha256"):
+            d["sha256"] = capturas.guardar_original(d["_original"])
     conn.executemany(
-        "INSERT INTO revision_textos (revision_id, indice, nombre, tipo, paginas_json, media_type, binario) VALUES (?,?,?,?,?,?,?)",
-        [(rid, i, d["nombre"], d.get("tipo"), json.dumps(d.get("paginas") or [], ensure_ascii=False), d.get("media_type"), d.get("binario"))
-         for i, d in enumerate(docs)],
+        "INSERT INTO revision_textos (revision_id, indice, nombre, tipo, paginas_json, media_type, binario, sha256) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        [(rid, i, d["nombre"], d.get("tipo"), json.dumps(d.get("paginas") or [], ensure_ascii=False), d.get("media_type"),
+          d.get("binario"), d.get("sha256")) for i, d in enumerate(docs)],
     )
     return rid
 
 
 def cargar_documentos(conn: sqlite3.Connection, rid: int) -> list[dict[str, Any]]:
+    init_tables(conn)
     docs = []
     for r in conn.execute("SELECT * FROM revision_textos WHERE revision_id = ? ORDER BY indice", (rid,)):
         paginas = json.loads(r["paginas_json"] or "[]")
         docs.append({"nombre": r["nombre"], "tipo": r["tipo"], "tipo_nombre": TIPO_NOMBRE.get(r["tipo"], r["tipo"]),
                      "paginas": paginas, "legible": sum(len(p.strip()) for p in paginas) > 20 and r["binario"] is None,
-                     "media_type": r["media_type"], "binario": r["binario"]})
+                     "media_type": r["media_type"], "binario": r["binario"],
+                     "sha256": r["sha256"] if "sha256" in r.keys() else None})
     return docs
+
+
+def originales(conn: sqlite3.Connection, rid: int) -> list[dict[str, Any]]:
+    """Nombre y huella de los archivos originales guardados de una revisión (para los pantallazos)."""
+    init_tables(conn)
+    return [{"nombre": r["nombre"], "sha256": r["sha256"]}
+            for r in conn.execute("SELECT nombre, sha256 FROM revision_textos WHERE revision_id = ? ORDER BY indice", (rid,))]
 
 
 def archivo(conn: sqlite3.Connection, rid: int, indice: int) -> tuple[str, str | None, bytes] | None:

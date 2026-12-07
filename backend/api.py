@@ -53,6 +53,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from pydantic import BaseModel  # noqa: E402
 
+import capturas  # noqa: E402
 import casos  # noqa: E402
 import db  # noqa: E402
 import denuncia  # noqa: E402
@@ -1043,11 +1044,12 @@ def _contexto_denuncia(id_contrato: str, rid: int | None = None) -> dict[str, An
         else:
             revs = revision.listar(conn, id_contrato)
             rev = revs[0] if revs else None
+        docs = revision.cargar_documentos(conn, rev["id"]) if rev else None
     try:
         alertas = irregularity_engine.get_contract_alerts(id_contrato)["alerts"]
     except sqlite3.Error:
         alertas = []
-    return denuncia.contexto(contrato, alertas, rev)
+    return denuncia.contexto(contrato, alertas, rev, docs)
 
 
 @app.get("/api/contratos/{id_contrato}/denuncia")
@@ -1140,6 +1142,22 @@ def denuncias_lote(ids: str | None = Query(None, description="Contratos (separad
 def list_revisiones(id_contrato: str) -> list[dict[str, Any]]:
     with get_db() as conn:
         return revision.listar(conn, id_contrato)
+
+
+@app.get("/api/revisiones/{rid}/captura")
+def captura_cita(rid: int, documento: str = Query(..., max_length=300), cita: str = Query(..., max_length=2000),
+                 pagina: str | None = Query(None, max_length=20)) -> Response:
+    """Pantallazo de la página del documento original donde aparece la cita, con el texto resaltado (JPEG)."""
+    with get_db() as conn:
+        if not revision.obtener(conn, rid):
+            raise HTTPException(status_code=404, detail="Revisión no encontrada")
+        docs = revision.originales(conn, rid)
+    res = capturas.para_evidencia(docs, documento, pagina, cita)
+    if not res:
+        raise HTTPException(status_code=404, detail="No hay pantallazo para esta cita (documento Word/Excel, revisión anterior "
+                                                    "a esta función o la cita no se encontró en la página).")
+    return Response(res["imagen"], media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600",
+                                                                     "X-Pagina": str(res["pagina"])})
 
 
 @app.get("/api/revisiones/{rid}/informe.docx")

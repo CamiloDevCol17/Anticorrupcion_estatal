@@ -5,7 +5,7 @@
 // detalle de hallazgos, importación de archivos y sincronización con progreso.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "7"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "8"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -156,6 +156,7 @@ async function loadSummary() {
   document.getElementById("s-proveedores").textContent = fmtNum(s.num_proveedores);
   const lv = irr.by_risk_level || {};
   document.getElementById("s-alertas").textContent = fmtNum((lv.alto || 0) + (lv.critico || 0));
+  badge("badge-riesgo", (lv.alto || 0) + (lv.critico || 0) ? fmtNum((lv.alto || 0) + (lv.critico || 0)) : "");
   document.getElementById("s-valor-riesgo").textContent = `${fmtCOPShort(irr.valor_en_riesgo_alto)} comprometidos · ${fmtNum(lv.critico || 0)} críticos`;
   if (irr.last_scan) {
     document.getElementById("last-scan").textContent = `Último análisis: ${new Date(irr.last_scan + "Z").toLocaleString("es-CO")}`;
@@ -196,7 +197,7 @@ function loadRulesChart(byRule) {
         const ruleId = entries[els[0].index][0];
         document.getElementById("f-regla").value = ruleId;
         applyFilters();
-        document.querySelector(".dossier").scrollIntoView({ behavior: "smooth" });
+        mostrarVista("expedientes");
       },
     },
   });
@@ -404,6 +405,7 @@ async function loadCasos() {
     box.innerHTML = `<p class="panel__note">No se pudieron cargar los casos: ${escapeHtml(err.message)}</p>`;
     return;
   }
+  if (estado === "activos") badge("badge-casos", cases.length ? String(cases.length) + (cases.length >= 15 ? "+" : "") : "");
   if (!cases.length) {
     const msg = estado === "activos" || estado === "todos" ? "No hay casos con estos filtros (¿ya se ejecutó el análisis?)." : "No hay casos en este estado.";
     box.innerHTML = `<p class="panel__note">${msg}</p>`;
@@ -421,11 +423,14 @@ async function loadCasos() {
       <p class="caso__resumen">${escapeHtml(c.resumen)}</p>
       <div>${c.reglas.map((r) => `<span class="rule-chip">${escapeHtml(r.nombre)}</span>`).join("")}</div>
       <div class="caso__actions">
-        <button class="btn btn--small" data-caso="${c.id}">Ver caso, ruta y seguimiento</button>
-        <button class="btn btn--small btn--ghost" data-revisar="${escapeHtml(c.contratos_ids[0])}" data-revisar-caso="${c.id}" title="Revisar los documentos del contrato principal">Revisar documentos</button>
-        ${docTypesFor(c.autoridades)
-          .map((t) => `<button class="btn btn--small btn--ghost" data-doc="${t}" data-caso-doc="${c.id}">${DOC_LABEL[t]} (.docx)</button>`)
-          .join("")}
+        <button class="btn btn--small btn--primary" data-revisar="${escapeHtml(c.contratos_ids[0])}" data-revisar-caso="${c.id}" title="Revisar los documentos del contrato principal y denunciarlo">Revisar y denunciar</button>
+        <button class="btn btn--small" data-caso="${c.id}">Ver caso y seguimiento</button>
+        <details class="menu-docs">
+          <summary class="btn btn--small btn--ghost">Documentos Word ▾</summary>
+          <div class="menu-docs__lista">${docTypesFor(c.autoridades)
+            .map((t) => `<button class="btn btn--small btn--ghost" data-doc="${t}" data-caso-doc="${c.id}">${DOC_LABEL[t]} (.docx)</button>`)
+            .join("")}</div>
+        </details>
         <select class="mini-select" data-estado-rapido="${c.id}" aria-label="Cambiar estado">
           ${Object.entries(ESTADOS)
             .map(([k, v]) => `<option value="${k}"${(c.seguimiento ? c.seguimiento.estado : "nuevo") === k ? " selected" : ""}>${v}</option>`)
@@ -584,7 +589,40 @@ function setModalWide(on) {
   document.querySelector("#alert-modal .modal").classList.toggle("is-wide", !!on);
 }
 
-function hallazgoHtml(h) {
+const CON_PANTALLAZO = /\.(pdf|jpe?g|png|tiff?|webp|bmp|gif)$/i;
+
+function capturaBtn(rid, e) {
+  if (!rid || e.verificada === false || !CON_PANTALLAZO.test(e.documento || "") || !(e.fragmento || e.cita)) return "";
+  const url = `${API_BASE}/api/revisiones/${rid}/captura${buildQuery({ documento: e.documento, pagina: e.pagina || "", cita: (e.fragmento || e.cita).slice(0, 600) })}`;
+  return `<button type="button" class="link-btn cita__foto" data-captura="${escapeHtml(url)}">📷 Ver en el documento</button>`;
+}
+
+function verCaptura(btn) {
+  const sig = btn.nextElementSibling;
+  if (sig && sig.classList.contains("cita__img-wrap")) {
+    sig.remove();
+    btn.textContent = "📷 Ver en el documento";
+    return;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "cita__img-wrap";
+  wrap.innerHTML = `<p class="caso__meta"><span class="spinner"></span> Buscando la cita en la página…</p>`;
+  const img = new Image();
+  img.className = "cita__img";
+  img.alt = "Recorte de la página del documento con la cita resaltada";
+  img.onload = () => {
+    wrap.innerHTML = "";
+    wrap.appendChild(img);
+  };
+  img.onerror = () => {
+    wrap.innerHTML = `<p class="caso__meta">No hay pantallazo para esta cita (documento Word o Excel, revisión hecha antes de esta función, o la cita no se ubicó en la página).</p>`;
+  };
+  img.src = btn.dataset.captura;
+  btn.after(wrap);
+  btn.textContent = "Ocultar pantallazo";
+}
+
+function hallazgoHtml(h, rid) {
   const evid = (h.evidencia || [])
     .slice(0, 4)
     .map(
@@ -599,7 +637,7 @@ function hallazgoHtml(h) {
           e.verificada === false
             ? `<span class="cita__warn">⚠ No encontré esta cita textual en el documento. Verifícala antes de usarla; no se incluirá en las peticiones.</span>`
             : ""
-        }</blockquote>`
+        }${capturaBtn(rid, e)}</blockquote>`
     )
     .join("");
   return `
@@ -699,7 +737,7 @@ function iaHtml(rev) {
         <span class="caso__meta"> · análisis con IA (${escapeHtml(rev.ia_modelo || "")})${costo}</span></p>
       ${citas}
       <p class="caso__resumen">${escapeHtml(ia.resumen || "")}</p>
-      ${hallazgosIA.map(hallazgoHtml).join("") || `<p class="ruta__detalle">La IA no encontró irregularidades sustentadas en los documentos.</p>`}
+      ${hallazgosIA.map((h) => hallazgoHtml(h, rev.id)).join("") || `<p class="ruta__detalle">La IA no encontró irregularidades sustentadas en los documentos.</p>`}
       ${
         (ia.pistas_descartadas || []).length
           ? `<details><summary class="caso__meta">Pistas automáticas que la IA descartó (${ia.pistas_descartadas.length})</summary>${ia.pistas_descartadas
@@ -722,31 +760,59 @@ function iaHtml(rev) {
     </div>`;
 }
 
+function abrirPestana(tab) {
+  const raiz = tab.closest("[data-tabs-root]");
+  if (!raiz) return;
+  raiz.querySelectorAll(":scope > .tabs [data-tab]").forEach((b) => b.classList.toggle("is-active", b === tab));
+  raiz.querySelectorAll(":scope > [data-pane]").forEach((p) => (p.hidden = p.dataset.pane !== tab.dataset.tab));
+}
+
 function revisionHtml(rev) {
   const docs = rev.documentos || [];
+  const auto = rev.hallazgos || [];
+  const relevantes = auto.filter((h) => h.severidad !== "baja");
+  const iaLista = rev.ia_estado === "listo" && rev.ia;
+  const nHallazgos = iaLista ? (rev.ia.hallazgos || []).length : relevantes.length;
+  const ocr = docs.filter((d) => d.ocr).length;
+  const automaticas = auto.map((h) => hallazgoHtml(h, rev.id)).join("") || `<p class="ruta__detalle">Sin hallazgos.</p>`;
   return `
     <div class="rev-head">
       <span class="nivel nivel--${rev.nivel}">${escapeHtml(NIVEL_LABEL[rev.nivel] || rev.nivel)}</span>
-      <span class="caso__meta">Revisión #${rev.id} · ${escapeHtml((rev.creado || "").replace("T", " "))} · ${docs.length} documento(s)</span>
-      <a class="btn btn--small" href="${API_BASE}/api/revisiones/${rev.id}/informe.docx">Descargar informe (.docx)</a>
+      <span class="caso__meta">Revisión #${rev.id} · ${escapeHtml((rev.creado || "").replace("T", " "))} · ${docs.length} documento(s)${ocr ? ` (${ocr} leídos con OCR)` : ""}</span>
+      <button type="button" class="btn btn--small btn--primary" data-ir-denuncia>Denunciar (anónimo) →</button>
     </div>
-    <p class="caso__resumen">${escapeHtml(rev.resumen || "")}</p>
-    <h4>Análisis profundo con IA</h4>
-    <div data-ia-panel="${rev.id}">${iaHtml(rev)}</div>
-    <h4>Verificaciones automáticas (${(rev.hallazgos || []).length})</h4>
-    ${(rev.hallazgos || []).map(hallazgoHtml).join("") || `<p class="ruta__detalle">Sin hallazgos.</p>`}
-    <details class="rev-docs"><summary class="caso__meta">Documentos leídos (${docs.length})${rev.fuentes && rev.fuentes.length ? " y origen" : ""}</summary>
-      ${(rev.fuentes || []).map((f) => `<p class="ruta__detalle">• ${escapeHtml(f)}</p>`).join("")}
-      <table class="compact"><thead><tr><th>Archivo</th><th>Tipo detectado</th><th>Págs.</th><th>Lectura</th></tr></thead><tbody>
-      ${docs
-        .map(
-          (d) => `<tr><td>${escapeHtml(truncate(d.nombre, 60))}</td><td>${escapeHtml(d.tipo_nombre || "")}</td><td>${d.paginas || ""}</td>
-          <td>${d.legible ? "✓" : `<span class="caso__meta">${escapeHtml(d.nota || "no legible")}</span>`}</td></tr>`
-        )
-        .join("")}
-      </tbody></table>
-    </details>
-    <div data-denuncia="${escapeHtml(rev.id_contrato)}" data-denuncia-rev="${rev.id}-${escapeHtml(rev.ia_estado || "")}"></div>`;
+    <div data-tabs-root>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tabs__tab is-active" data-tab="hallazgos">Hallazgos${nHallazgos ? ` (${nHallazgos})` : ""}</button>
+        <button type="button" class="tabs__tab" data-tab="denuncia">Denuncia anónima</button>
+        <button type="button" class="tabs__tab" data-tab="documentos">Documentos leídos (${docs.length})</button>
+      </div>
+      <div data-pane="hallazgos">
+        <p class="caso__resumen">${escapeHtml(rev.resumen || "")}</p>
+        <h4>Análisis profundo con IA</h4>
+        <div data-ia-panel="${rev.id}">${iaHtml(rev)}</div>
+        ${
+          iaLista
+            ? `<details class="rev-auto"><summary>Pistas de las verificaciones automáticas (${auto.length}) — la IA ya las confirmó o descartó</summary>${automaticas}</details>`
+            : `<h4>Verificaciones automáticas (${auto.length})</h4>${automaticas}`
+        }
+      </div>
+      <div data-pane="denuncia" hidden>
+        <div data-denuncia="${escapeHtml(rev.id_contrato)}" data-denuncia-rev="${rev.id}-${escapeHtml(rev.ia_estado || "")}"></div>
+      </div>
+      <div data-pane="documentos" hidden>
+        <p><a class="btn btn--small" href="${API_BASE}/api/revisiones/${rev.id}/informe.docx">Descargar informe de la revisión (.docx)</a></p>
+        ${(rev.fuentes || []).map((f) => `<p class="ruta__detalle">• ${escapeHtml(f)}</p>`).join("")}
+        <table class="compact"><thead><tr><th>Archivo</th><th>Tipo detectado</th><th>Págs.</th><th>Lectura</th></tr></thead><tbody>
+        ${docs
+          .map(
+            (d) => `<tr><td>${escapeHtml(truncate(d.nombre, 60))}</td><td>${escapeHtml(d.tipo_nombre || "")}</td><td>${d.paginas || ""}</td>
+            <td>${d.legible ? (d.ocr ? "✓ con OCR" : "✓") : `<span class="caso__meta">${escapeHtml(d.nota || "no legible")}</span>`}</td></tr>`
+          )
+          .join("")}
+        </tbody></table>
+      </div>
+    </div>`;
 }
 
 async function openRevision(idContrato, caseId) {
@@ -778,6 +844,7 @@ async function openRevision(idContrato, caseId) {
   body.innerHTML = `
     <button class="btn btn--small btn--ghost" data-back type="button">← Volver</button>
     <p class="caso__meta" style="margin-top:10px">${escapeHtml(c.nombre_entidad || "")} → ${escapeHtml(c.proveedor_adjudicado || "")} · ${fmtCOP(c.valor_del_contrato)} · ${escapeHtml(c.modalidad_de_contratacion || "")}</p>
+    ${revs.length ? `<details class="rev-nueva"><summary>Hacer una nueva revisión (subir documentos o traerlos de SECOP II)</summary>` : ""}
     <form class="rev-form" id="rev-form" data-contrato="${escapeHtml(idContrato)}">
       <p class="ruta__detalle">1. Trae los documentos del contrato: estudios previos, pliego o invitación, evaluación, contrato, pólizas, actas, informes de supervisión. ${link}</p>
       <label class="rev-drop">
@@ -800,6 +867,7 @@ async function openRevision(idContrato, caseId) {
       <button class="btn btn--primary" type="submit">Revisar documentos</button>
       <span class="caso__meta" id="rev-msg"></span>
     </form>
+    ${revs.length ? `</details>` : ""}
     <div id="rev-result">${revs.length ? revisionHtml(revs[0]) : ""}</div>
     ${revs.length > 1 ? `<p class="ruta__detalle">Revisiones anteriores: ${revs.slice(1).map((r) => `<button class="link-btn" data-rev-ver="${r.id}">#${r.id} (${escapeHtml(r.creado.slice(0, 10))})</button>`).join(" ")}</p>` : ""}
     <p class="modal__ctx">La revisión busca indicios en el texto de los documentos: verifica cada cita en el original antes de usarla. No constituye acusación. Los hallazgos de la última revisión se incluyen automáticamente en la petición y las solicitudes del caso.</p>`;
@@ -1105,7 +1173,11 @@ async function openAlerts(id) {
       : "";
     const link = c.urlproceso ? `<a class="link-out" href="${escapeHtml(c.urlproceso)}" target="_blank" rel="noopener">Ver proceso en SECOP II →</a>` : "";
     body.innerHTML = `
-      <p>${riskBadge(d.risk_level, d.risk_score)} &nbsp; ${link}</p>
+      <p class="modal__acciones">${riskBadge(d.risk_level, d.risk_score)} &nbsp; ${link}
+        <span class="modal__acciones-der">
+          <button class="btn btn--small btn--primary" data-revisar="${escapeHtml(id)}" type="button">Revisar documentos</button>
+          <button class="btn btn--small" data-ir-denuncia type="button">Denunciar ↓</button>
+        </span></p>
       <dl class="modal__contract-info">
         <div><dt>Entidad</dt><dd>${escapeHtml(c.nombre_entidad)}</dd></div>
         <div><dt>Proveedor</dt><dd>${escapeHtml(c.proveedor_adjudicado)}<br><small>${escapeHtml(c.documento_proveedor || "")}</small></dd></div>
@@ -1365,6 +1437,30 @@ function wireEvents() {
       verRevision(verRev.dataset.revVer);
       return;
     }
+    if (e.target.closest("#ia-config-resumen")) document.getElementById("ia-config-box").dataset.tocado = "1";
+    const ir = e.target.closest("[data-ir]");
+    if (ir) {
+      mostrarVista(ir.dataset.ir);
+      return;
+    }
+    const tab = e.target.closest("[data-tab]");
+    if (tab) {
+      abrirPestana(tab);
+      return;
+    }
+    const foto = e.target.closest("[data-captura]");
+    if (foto) {
+      verCaptura(foto);
+      return;
+    }
+    const aDenuncia = e.target.closest("[data-ir-denuncia]");
+    if (aDenuncia) {
+      const destino = document.querySelector("#modal-body [data-denuncia]");
+      const pestana = document.querySelector('#modal-body [data-tab="denuncia"]');
+      if (pestana) abrirPestana(pestana);
+      if (destino) destino.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
     const filtro = e.target.closest("[data-filtro-estado]");
     if (filtro) {
       const sel = document.getElementById("casos-estado");
@@ -1372,7 +1468,7 @@ function wireEvents() {
       if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(ESTADOS[v] || v, v));
       sel.value = v;
       loadCasos();
-      document.getElementById("casos-panel").scrollIntoView({ behavior: "smooth" });
+      mostrarVista("casos");
       return;
     }
     const docBtn = e.target.closest("[data-doc]");
@@ -1395,7 +1491,7 @@ function wireEvents() {
       document.getElementById("f-search").value = rank.dataset.search;
       document.getElementById("f-orden").value = "prioridad";
       applyFilters();
-      document.querySelector(".dossier").scrollIntoView({ behavior: "smooth" });
+      mostrarVista("expedientes");
     }
   });
 
@@ -1449,35 +1545,46 @@ function wireEvents() {
 // IA gratuita y lector de escaneos (OCR): estado y configuración
 // ---------------------------------------------------------------------
 
+function provHtml(p, ia) {
+  const form =
+    p.variable && ia.puede_guardar_claves
+      ? `<form class="clave-form" data-clave-form="${escapeHtml(p.id)}">
+           <input name="clave" type="password" autocomplete="off" placeholder="Pega aquí tu clave de ${escapeHtml(p.nombre)}" required />
+           <button class="btn btn--small btn--primary" type="submit">Guardar</button>
+           <span class="caso__meta" data-clave-msg></span>
+         </form>`
+      : p.variable
+        ? `<p class="caso__meta">Define la variable ${escapeHtml(p.variable)} en el archivo .env del proyecto y reinicia Vigía.</p>`
+        : "";
+  return `<div class="prov ${p.activo ? "prov--ok" : ""}">
+      <div><strong>${escapeHtml(p.nombre)}</strong> ${p.activo ? `<span class="cita__ok">✓ conectado${p.modelo ? ` (${escapeHtml(p.modelo)})` : ""}</span>` : ""}</div>
+      ${p.activo ? "" : `<p class="ruta__detalle">${escapeHtml(p.pasos)} <a href="${escapeHtml(p.obtener)}" target="_blank" rel="noopener">${p.variable ? "Obtener clave gratis →" : "Descargar →"}</a></p>${form}`}
+    </div>`;
+}
+
 function iaConfigHtml(ia, compacto) {
   if (!ia || !ia.gratis) return `<p class="caso__meta">Consultando la IA disponible…</p>`;
   const provs = ia.gratis.proveedores || [];
   const activos = provs.filter((p) => p.activo);
+  const inactivos = provs.filter((p) => !p.activo);
+  // Sin ninguna conectada: la recomendada (Gemini) a la vista y las demás plegadas
+  const principal = activos.length ? [] : inactivos.slice(0, 1);
+  const resto = inactivos.filter((p) => !principal.includes(p)).filter((p) => !compacto || p.id === "mistral");
   const ocr = ia.ocr || {};
-  const filas = provs
-    .filter((p) => !compacto || !p.activo)
-    .filter((p) => !compacto || p.id === "gemini" || p.id === "mistral")
-    .map((p) => {
-      const form =
-        p.variable && ia.puede_guardar_claves
-          ? `<form class="clave-form" data-clave-form="${escapeHtml(p.id)}">
-               <input name="clave" type="password" autocomplete="off" placeholder="Pega aquí tu clave de ${escapeHtml(p.nombre)}" required />
-               <button class="btn btn--small btn--primary" type="submit">Guardar</button>
-               <span class="caso__meta" data-clave-msg></span>
-             </form>`
-          : p.variable
-            ? `<p class="caso__meta">Define la variable ${escapeHtml(p.variable)} en el archivo .env del proyecto y reinicia Vigía.</p>`
-            : "";
-      return `<div class="prov ${p.activo ? "prov--ok" : ""}">
-          <div><strong>${escapeHtml(p.nombre)}</strong> ${p.activo ? `<span class="cita__ok">✓ conectado${p.modelo ? ` (${escapeHtml(p.modelo)})` : ""}</span>` : ""}</div>
-          ${p.activo ? "" : `<p class="ruta__detalle">${escapeHtml(p.pasos)} <a href="${escapeHtml(p.obtener)}" target="_blank" rel="noopener">${p.variable ? "Obtener clave gratis →" : "Descargar →"}</a></p>${form}`}
-        </div>`;
-    })
-    .join("");
+  const estado = activos.length
+    ? `<p class="ruta__detalle">✓ IA gratuita lista: ${activos.map((p) => `<strong>${escapeHtml(p.nombre)}</strong>${p.modelo ? ` <span class="caso__meta">(${escapeHtml(p.modelo)})</span>` : ""}`).join(", ")}. Si una agota su cuota del día, Vigía pasa a la siguiente.</p>`
+    : compacto
+      ? ""
+      : `<p class="ruta__detalle"><strong>Conecta la IA gratuita</strong> (un minuto, una sola vez): crea la clave gratis de Google Gemini y pégala aquí.</p>`;
   return `
-    ${compacto ? "" : `<p class="ruta__detalle">${activos.length ? `IA gratuita lista: <strong>${escapeHtml(activos.map((p) => p.nombre).join(", "))}</strong>. Si una agota su cuota del día, Vigía pasa a la siguiente.` : "<strong>Conecta al menos una IA gratuita</strong> (recomendado: Google Gemini; añade Mistral como respaldo). Solo se hace una vez."}</p>`}
-    ${filas}
-    ${compacto ? "" : `<p class="caso__meta">${ocr.disponible ? `✓ Lector de escaneos (OCR) listo: ${escapeHtml(ocr.motor || "")}.` : `Lector de escaneos (OCR): ${escapeHtml(ocr.motivo || "no disponible")}`}</p>`}
+    ${estado}
+    ${principal.map((p) => provHtml(p, ia)).join("")}
+    ${
+      resto.length
+        ? `<details class="ia-mas"><summary class="caso__meta">${activos.length || compacto ? "Agregar un servicio de respaldo" : "Otros servicios gratuitos"}: ${escapeHtml(resto.map((p) => p.nombre).join(", "))}</summary>${resto.map((p) => provHtml(p, ia)).join("")}</details>`
+        : ""
+    }
+    ${compacto ? "" : `<p class="caso__meta">${ocr.disponible ? `✓ Lector de escaneos (OCR) listo: ${escapeHtml(ocr.motor || "")}.` : `⚠ Lector de escaneos (OCR): ${escapeHtml(ocr.motivo || "no disponible")}`}</p>`}
     <p class="caso__meta">Las claves se guardan solo en el archivo .env de tu computador. Los planes gratuitos pueden usar lo enviado para entrenar sus modelos: los documentos de SECOP II son públicos, pero no subas datos personales.</p>`;
 }
 
@@ -1489,6 +1596,17 @@ async function loadIAEstado() {
   }
   const box = document.getElementById("ia-config");
   if (box) box.innerHTML = iaConfigHtml(state.iaEstado, false);
+  const e = state.iaEstado;
+  const resumen = document.getElementById("ia-config-resumen");
+  if (resumen && e && e.gratis) {
+    const ok = e.gratis.disponible;
+    const ocrOk = e.ocr && e.ocr.disponible;
+    resumen.innerHTML = `IA gratuita y lector de escaneos
+      <span class="chip ${ok ? "chip--ok" : "chip--warn"}">${ok ? `✓ ${escapeHtml(e.gratis.activo || "IA")}` : "⚠ IA sin conectar"}</span>
+      <span class="chip ${ocrOk ? "chip--ok" : "chip--warn"}">${ocrOk ? "✓ OCR" : "⚠ OCR"}</span>`;
+    const caja = document.getElementById("ia-config-box");
+    if (caja && !caja.dataset.tocado) caja.open = !ok || !ocrOk;  // abierto solo si falta algo
+  }
   return state.iaEstado;
 }
 
@@ -1527,8 +1645,7 @@ function denunciaHtml(d) {
       <p class="ruta__detalle">Todavía no hay hallazgos para denunciar. Haz la <button class="link-btn" data-revisar="${escapeHtml(id)}">revisión de documentos</button> para que Vigía los busque.</p></section>`;
   }
   const n = d.hallazgos.length;
-  const dests = d.destinatarios
-    .map((x, i) => {
+  const destHtml = (x, i) => {
       const correos = (x.correos || []).length
         ? `<p class="ruta__detalle">Correo: ${x.correos.map((c) => `<code>${escapeHtml(c)}</code>`).join(" · ")}</p>`
         : `<p class="caso__meta">Sin correo verificado: envíala por el formulario de su sitio web.</p>`;
@@ -1545,8 +1662,15 @@ function denunciaHtml(d) {
         <textarea hidden id="den-${escapeHtml(id)}-${i}">${escapeHtml(`Asunto: ${x.correo.asunto}\n\n${x.correo.cuerpo}`)}</textarea>
         <p class="caso__meta">${escapeHtml(x.anonimo || "")}${x.telefonos ? ` · Tel.: ${escapeHtml(x.telefonos)}` : ""}</p>
       </div>`;
-    })
-    .join("");
+  };
+  const todos = d.destinatarios.map((x, i) => ({ x, i }));
+  const rec = todos.filter((o) => o.x.recomendado);
+  const otros = todos.filter((o) => !o.x.recomendado);
+  const dests =
+    rec.map((o) => destHtml(o.x, o.i)).join("") +
+    (otros.length
+      ? `<details class="dest-otros"><summary class="caso__meta">Otras autoridades a las que también puedes enviarla (${otros.length}): ${escapeHtml(otros.map((o) => o.x.nombre).join(", "))}</summary>${otros.map((o) => destHtml(o.x, o.i)).join("")}</details>`
+      : "");
   const preguntas = (d.preguntas || []).length
     ? `<details><summary class="caso__meta">Preguntas para pedirle a la entidad (${d.preguntas.length})</summary>
         <ol class="ruta__detalle">${d.preguntas.map((q) => `<li>${escapeHtml(q)}</li>`).join("")}</ol>
@@ -1554,9 +1678,13 @@ function denunciaHtml(d) {
         <textarea hidden id="den-preg-${escapeHtml(id)}">${escapeHtml(d.preguntas.map((q, i) => `${i + 1}. ${q}`).join("\n"))}</textarea></details>`
     : "";
   return `<section class="denuncia">
-    <h4>Denunciar este contrato (anónimo)</h4>
-    <p class="ruta__detalle">Vigía ya llenó la denuncia con ${n} hecho${n === 1 ? "" : "s"}${d.con_ia ? " y sus citas comprobadas en los documentos" : ""}. El PDF <strong>no lleva tu nombre ni tus datos</strong>.
-      Para no revelar tu identidad, envíala desde un correo creado solo para esto (por ejemplo Proton Mail o Tuta) y no agregues datos personales. Lee el PDF antes de enviarlo.</p>
+    <div class="denuncia__head">
+      <h4>Denunciar este contrato (anónimo)</h4>
+      <a class="btn btn--small" href="${API_BASE}/api/lote/denuncias.zip?ids=${encodeURIComponent(id)}" download>Descargar todo (.zip)</a>
+    </div>
+    <p class="ruta__detalle">Vigía ya escribió la denuncia en primera persona, con ${n} hecho${n === 1 ? "" : "s"}, las citas textuales y los pantallazos de las páginas donde constan. El PDF <strong>no lleva tu nombre ni tus datos</strong>.</p>
+    <details class="denuncia__consejos"><summary class="caso__meta">Cómo enviarla sin revelar tu identidad</summary>
+      <ol class="ruta__detalle"><li>Crea un correo solo para esto (por ejemplo Proton Mail o Tuta), sin tu nombre.</li><li>Descarga el PDF, léelo y adjúntalo.</li><li>Abre el correo ya escrito (o copia el texto) y no agregues datos personales.</li><li>Si la autoridad no tiene correo, usa el formulario de su sitio web.</li></ol></details>
     ${dests}
     ${preguntas}
   </section>`;
@@ -1655,6 +1783,8 @@ async function pollLote() {
   try {
     const e = await apiGet("/api/lote");
     document.getElementById("lote-estado").innerHTML = loteHtml(e);
+    const conHallazgos = (e.items || []).filter((i) => i.rid && i.hallazgos > 0).length;
+    badge("badge-lote", e.estado === "corriendo" ? `${e.hechos}/${e.total}` : conHallazgos ? `${conHallazgos} para denunciar` : "", e.estado === "corriendo");
     if (e.estado === "corriendo") state.loteTimer = setTimeout(pollLote, 4000);
   } catch (err) {
     state.loteTimer = setTimeout(pollLote, 10000);
@@ -1684,12 +1814,43 @@ async function iniciarLote(btn) {
 }
 
 // ---------------------------------------------------------------------
+// Navegación por pasos (vistas)
+// ---------------------------------------------------------------------
+
+const VISTAS = ["riesgo", "lote", "casos", "expedientes", "estadisticas"];
+
+function mostrarVista(v, { arriba = true } = {}) {
+  if (!VISTAS.includes(v)) v = "riesgo";
+  document.querySelectorAll("[data-vista]").forEach((el) => (el.hidden = el.dataset.vista !== v));
+  document.querySelectorAll(".vistas__tab").forEach((b) => {
+    const activa = b.dataset.ir === v;
+    b.classList.toggle("is-active", activa);
+    b.setAttribute("aria-selected", activa ? "true" : "false");
+  });
+  if (location.hash !== `#${v}`) history.replaceState(null, "", `#${v}`);
+  if (arriba) {
+    const nav = document.getElementById("vistas");
+    if (nav && nav.getBoundingClientRect().top < 0) nav.scrollIntoView({ behavior: "smooth" });
+  }
+  if (v === "estadisticas") Object.values(state.charts || {}).forEach((ch) => ch && ch.resize && ch.resize());
+}
+
+function badge(id, texto, alerta) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = texto || "";
+  el.classList.toggle("vistas__badge--alerta", !!alerta);
+}
+
+// ---------------------------------------------------------------------
 // Arranque
 // ---------------------------------------------------------------------
 
 async function init() {
   wireEvents();
   vigilarDenuncias();
+  mostrarVista((location.hash || "").slice(1), { arriba: false });
+  window.addEventListener("hashchange", () => mostrarVista((location.hash || "").slice(1), { arriba: false }));
   await checkHealth();
   loadIAEstado();
   pollLote();

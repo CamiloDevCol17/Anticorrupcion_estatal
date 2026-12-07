@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css?v=7" />
+<link rel="stylesheet" href="styles.css?v=8" />
 </head>
 <body>
 <div id="version-banner" hidden style="background:#B33F32;color:#fff;padding:10px 16px;font:14px/1.4 system-ui,sans-serif;text-align:center">
@@ -132,9 +132,19 @@
     <span id="scan-text">Analizando contratos en busca de irregularidades&hellip;</span>
   </div>
 
+  <!-- ===================== NAVEGACIÓN POR PASOS ===================== -->
+  <nav class="vistas" id="vistas" role="tablist" aria-label="Secciones de Vigía">
+    <button type="button" role="tab" class="vistas__tab is-active" data-ir="riesgo"><span class="vistas__n">1</span> Contratos en riesgo <span class="vistas__badge" id="badge-riesgo"></span></button>
+    <button type="button" role="tab" class="vistas__tab" data-ir="lote"><span class="vistas__n">2</span> Revisar en lote <span class="vistas__badge" id="badge-lote"></span></button>
+    <button type="button" role="tab" class="vistas__tab" data-ir="casos"><span class="vistas__n">3</span> Casos y denuncias <span class="vistas__badge" id="badge-casos"></span></button>
+    <span class="vistas__sep" aria-hidden="true"></span>
+    <button type="button" role="tab" class="vistas__tab vistas__tab--sec" data-ir="expedientes">Todos los contratos</button>
+    <button type="button" role="tab" class="vistas__tab vistas__tab--sec" data-ir="estadisticas">Estadísticas</button>
+  </nav>
+
   <!-- ===================== COLA DE REVISIÓN ===================== -->
   <section class="panels">
-    <article class="panel panel--wide">
+    <article class="panel panel--wide" data-vista="riesgo">
       <header class="panel__head">
         <h2>Revisar primero</h2>
         <div class="panel__tools">
@@ -142,7 +152,7 @@
           <a class="btn btn--small" id="exp-contratos" href="#" download>Exportar CSV</a>
         </div>
       </header>
-      <p class="panel__note">Contratos ordenados por prioridad = puntaje de riesgo × tamaño del contrato. Haz clic en una fila para ver los hallazgos.</p>
+      <p class="panel__note">Ordenados por prioridad (puntaje de riesgo × tamaño del contrato). Haz clic en una fila para ver sus hallazgos, revisar sus documentos y denunciarlo. Para revisar muchos a la vez, usa <button type="button" class="link-btn" data-ir="lote">Revisar en lote</button>.</p>
       <div class="table-wrap">
         <table class="compact">
           <thead><tr><th>Riesgo</th><th>Entidad</th><th>Proveedor</th><th class="num">Valor</th><th>Hallazgos</th></tr></thead>
@@ -151,13 +161,17 @@
       </div>
     </article>
 
-    <article class="panel panel--wide" id="lote-panel">
+    <article class="panel panel--wide" id="lote-panel" data-vista="lote" hidden>
       <header class="panel__head">
         <h2>Revisión en lote y denuncias anónimas</h2>
       </header>
-      <p class="panel__note">Vigía toma los contratos de mayor riesgo (con los filtros de arriba), descarga sus documentos de SECOP II, lee los escaneos con OCR, los analiza con IA gratuita y deja lista una <strong>denuncia anónima en PDF</strong> para cada uno, con a quién enviarla. Tú solo revisas y envías.</p>
-      <details class="ia-config-box" open>
-        <summary>IA gratuita y lector de escaneos</summary>
+      <ol class="pasos">
+        <li><strong>Conecta la IA gratuita</strong><span>Una sola vez. Lee los documentos técnicos por ti.</span></li>
+        <li><strong>Elige cuántos contratos</strong><span>Vigía trae sus documentos de SECOP II, lee los escaneos y los analiza, empezando por los de mayor riesgo (con los filtros de arriba).</span></li>
+        <li><strong>Descarga las denuncias</strong><span>Un PDF anónimo por autoridad, con citas y pantallazos. Léelas y envíalas desde un correo anónimo.</span></li>
+      </ol>
+      <details class="ia-config-box" id="ia-config-box">
+        <summary id="ia-config-resumen">IA gratuita y lector de escaneos</summary>
         <div id="ia-config"><p class="caso__meta">Consultando…</p></div>
       </details>
       <div class="lote-form">
@@ -178,7 +192,7 @@
       <div id="lote-estado" class="lote-estado"></div>
     </article>
 
-    <article class="panel panel--wide" id="casos-panel">
+    <article class="panel panel--wide" id="casos-panel" data-vista="casos" hidden>
       <header class="panel__head">
         <h2>Casos listos para radicar</h2>
         <div class="panel__tools">
@@ -199,7 +213,7 @@
           <button class="btn btn--small btn--primary" id="casos-zip" type="button">Descargar todos los documentos (.zip)</button>
         </div>
       </header>
-      <p class="panel__note">Cada caso agrupa los contratos con hallazgos entre una entidad y un proveedor. Para cada uno se genera en Word la <strong>petición a la entidad</strong> (paso 1) y las <strong>solicitudes a los órganos de control</strong> (paso 2). Abre el caso para ver la ruta y dónde radicar, marcar su estado (radicado, descartado…) y lanzar la <strong>revisión automática de los documentos</strong> de cada contrato.</p>
+      <p class="panel__note">Cada caso agrupa los contratos con hallazgos entre una entidad y un proveedor. Desde cada uno puedes hacer la <strong>denuncia anónima</strong>, revisar sus documentos, descargar en Word la petición a la entidad y las solicitudes a los órganos de control, y llevar su seguimiento.</p>
       <details class="pet-form" id="pet-form">
         <summary>Tus datos para llenar los documentos (se guardan solo en este navegador)</summary>
         <div class="pet-grid">
@@ -216,7 +230,7 @@
       <div id="casos-list" class="casos-list"><p class="panel__note">Cargando casos…</p></div>
     </article>
 
-    <article class="panel">
+    <article class="panel" data-vista="estadisticas" hidden>
       <header class="panel__head">
         <h2>Proveedores en riesgo</h2>
         <a class="btn btn--small" id="exp-proveedores" href="#" download>CSV</a>
@@ -229,7 +243,7 @@
       </div>
     </article>
 
-    <article class="panel">
+    <article class="panel" data-vista="estadisticas" hidden>
       <header class="panel__head">
         <h2>Entidades en riesgo</h2>
         <a class="btn btn--small" id="exp-entidades" href="#" download>CSV</a>
@@ -242,14 +256,14 @@
       </div>
     </article>
 
-    <article class="panel panel--wide">
+    <article class="panel panel--wide" data-vista="estadisticas" hidden>
       <header class="panel__head"><h2>Alertas por regla</h2></header>
       <div class="panel__body"><canvas id="chart-reglas"></canvas></div>
     </article>
   </section>
 
   <!-- ===================== GRÁFICAS ===================== -->
-  <section class="panels">
+  <section class="panels" data-vista="estadisticas" hidden>
     <article class="panel panel--wide">
       <header class="panel__head">
         <h2>Contratos firmados en el tiempo</h2>
@@ -278,7 +292,7 @@
   </section>
 
   <!-- ===================== TABLA DE EXPEDIENTES ===================== -->
-  <section class="dossier" aria-label="Listado de contratos">
+  <section class="dossier" aria-label="Listado de contratos" data-vista="expedientes" hidden>
     <header class="dossier__head">
       <h2>Expedientes</h2>
       <span id="table-count" class="dossier__count"></span>
@@ -332,11 +346,11 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-<script src="apps.js?v=7"></script>
+<script src="apps.js?v=8"></script>
 <script>
   // Si el navegador sigue usando un apps.js viejo (caché), se avisa en vez de quedarse «Cargando…».
   setTimeout(function () {
-    if (window.VIGIA_JS_VERSION !== "7") document.getElementById("version-banner").hidden = false;
+    if (window.VIGIA_JS_VERSION !== "8") document.getElementById("version-banner").hidden = false;
   }, 3000);
 </script>
 </body>

@@ -805,3 +805,78 @@ tr.is-clickable { cursor: pointer; }
 .dest__tag { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; color: var(--gold); border: 1px solid rgba(185,146,47,.6); padding: 1px 6px; }
 .dest__acciones { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 4px; }
 .dest code { font-family: var(--font-mono); font-size: 12px; color: var(--text-hi); }
+
+/* ===================== Navegación por pasos ===================== */
+.vistas { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  margin: 18px 0 14px; padding: 10px 0; background: var(--ink); border-bottom: 1px solid var(--line-dark); }
+.vistas__tab { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; background: transparent; color: var(--slate);
+  border: 1px solid var(--line-dark); font: 600 13px var(--font-body); cursor: pointer; }
+.vistas__tab:hover { color: var(--text-hi); border-color: var(--slate); }
+.vistas__tab.is-active { color: var(--text-hi); border-color: var(--gold); background: rgba(185,146,47,.12); box-shadow: inset 0 -2px 0 var(--gold); }
+.vistas__tab--sec { font-weight: 500; }
+.vistas__n { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 1px solid currentColor;
+  border-radius: 50%; font: 600 11px var(--font-mono); }
+.vistas__tab.is-active .vistas__n { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+.vistas__badge { font: 600 11px var(--font-mono); padding: 1px 6px; background: var(--ink-2); color: var(--gold); border: 1px solid var(--line-dark); }
+.vistas__badge:empty { display: none; }
+.vistas__badge--alerta { background: var(--rust); border-color: var(--rust); color: var(--text-hi); }
+.vistas__sep { flex: 1; }
+[data-vista][hidden] { display: none !important; }
+
+/* Pasos del lote */
+.pasos { list-style: none; counter-reset: paso; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 6px 16px 12px; padding: 0; }
+.pasos li { counter-increment: paso; padding: 10px 12px 10px 44px; border: 1px solid var(--line-dark); position: relative; font-size: 13px; }
+.pasos li::before { content: counter(paso); position: absolute; left: 12px; top: 10px; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--gold); color: var(--ink); font: 700 12px var(--font-mono); display: flex; align-items: center; justify-content: center; }
+.pasos strong { display: block; margin-bottom: 3px; }
+.pasos span { color: var(--slate); font-size: 12.5px; }
+@media (max-width: 760px) { .pasos { grid-template-columns: 1fr; } }
+.ia-config-box > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-block; font: 600 11px var(--font-mono); padding: 1px 7px; border: 1px solid; }
+.chip--ok { color: #8fc98f; border-color: rgba(143,201,143,.45); }
+.chip--warn { color: var(--gold); border-color: rgba(185,146,47,.6); }
+.ia-mas { margin: 8px 0; }
+.ia-mas > summary { cursor: pointer; }
+
+/* Tarjetas de casos: documentos Word en un menú */
+.menu-docs { display: inline-block; position: relative; }
+.menu-docs > summary { list-style: none; cursor: pointer; }
+.menu-docs > summary::-webkit-details-marker { display: none; }
+.menu-docs__lista { display: none; }
+.menu-docs[open] .menu-docs__lista { display: flex; flex-direction: column; gap: 4px; position: absolute; z-index: 15; top: calc(100% + 4px); left: 0;
+  min-width: 270px; padding: 8px; background: var(--ink); border: 1px solid var(--line-dark); box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.menu-docs__lista .btn { text-align: left; }
+
+/* Revisión: resultados primero, en pestañas */
+.rev-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.rev-head [data-ir-denuncia] { margin-left: auto; }
+.rev-nueva { margin: 12px 0; padding: 8px 12px; border: 1px dashed var(--line-dark); }
+.rev-nueva > summary { cursor: pointer; font-weight: 600; color: var(--gold); font-size: 13px; }
+.rev-nueva[open] > summary { margin-bottom: 8px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; margin: 14px 0 12px; border-bottom: 1px solid var(--line-dark); }
+.tabs__tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--slate); padding: 8px 12px;
+  font: 600 13px var(--font-body); cursor: pointer; margin-bottom: -1px; }
+.tabs__tab:hover { color: var(--text-hi); }
+.tabs__tab.is-active { color: var(--text-hi); border-bottom-color: var(--gold); }
+.rev-auto { margin: 14px 0; }
+.rev-auto > summary { cursor: pointer; color: var(--slate); font-size: 13px; margin-bottom: 8px; }
+.modal__acciones { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.modal__acciones-der { margin-left: auto; display: flex; gap: 6px; }
+
+/* Denuncia */
+.denuncia__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.denuncia__head h4 { margin: 0; }
+.denuncia__consejos { margin: 6px 0 4px; }
+.denuncia__consejos > summary, .dest-otros > summary { cursor: pointer; }
+.dest-otros { margin-top: 8px; }
+
+/* Pantallazos de las citas */
+.cita__foto { display: block; margin-top: 6px; font-size: 12px; }
+.cita__img-wrap { margin-top: 6px; }
+.cita__img { display: block; max-width: 100%; border: 1px solid var(--line-dark); background: #fff; }
+@media (max-width: 760px) {
+  .vistas { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 12px 0 10px; }
+  .vistas::-webkit-scrollbar { display: none; }
+  .vistas__tab { flex: 0 0 auto; padding: 8px 11px; }
+  .vistas__sep { flex: 0 0 8px; }
+}

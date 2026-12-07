@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import capturas
 import revision
 from legal import AUTORIDAD_TEXTO, LEGAL, es_territorial
 from revision import norm
@@ -63,8 +64,10 @@ def _url(contrato: dict[str, Any]) -> str | None:
 # ---------------------------------------------------------------------------
 
 def contexto(contrato: dict[str, Any], alertas: list[dict[str, Any]] | None = None,
-             rev: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Reúne en un solo lugar lo que se puede denunciar de un contrato."""
+             rev: dict[str, Any] | None = None, docs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Reúne en un solo lugar lo que se puede denunciar de un contrato.
+
+    docs: documentos guardados de la revisión (revision.cargar_documentos), para los pantallazos de las citas."""
     hallazgos: list[dict[str, Any]] = []
     preguntas: list[str] = []
     documentos: list[str] = []
@@ -94,12 +97,27 @@ def contexto(contrato: dict[str, Any], alertas: list[dict[str, Any]] | None = No
         "contrato": contrato,
         "hallazgos": hallazgos,
         "preguntas": list(dict.fromkeys(p.strip() for p in preguntas if p and p.strip()))[:15],
-        "documentos": list(dict.fromkeys(d.strip() for d in documentos if d and d.strip()))[:15],
+        "documentos": _sin_repetidos(documentos)[:15],
         "resumen": (ia or {}).get("resumen") or (rev or {}).get("resumen"),
         "nivel": (ia or {}).get("nivel_preocupacion") or (rev or {}).get("nivel"),
         "revision_id": (rev or {}).get("id"),
         "con_ia": bool(ia),
+        "revisados": [d for d in (rev or {}).get("documentos") or [] if d.get("legible")],
+        "_docs": docs,
     }
+
+
+def _sin_repetidos(items: list[str]) -> list[str]:
+    """Sin duplicados ni variantes («Análisis del sector» y «Análisis del sector / estudio de mercado»)."""
+    out: list[str] = []
+    for x in dict.fromkeys(d.strip() for d in items if d and d.strip()):
+        nx = norm(x)
+        parecido = next((i for i, y in enumerate(out) if nx.startswith(norm(y)) or norm(y).startswith(nx)), None)
+        if parecido is None:
+            out.append(x)
+        elif len(x) > len(out[parecido]):
+            out[parecido] = x
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +192,8 @@ def correo(ctx: dict[str, Any], dest: dict[str, Any]) -> dict[str, Any]:
     lineas += [
         "",
         "Adjunto un documento PDF con el detalle de cada hecho, las citas textuales de los documentos del expediente "
-        "(archivo y página) para que puedan verificarlas, y las preguntas que podrían formularse a la entidad.",
+        "(archivo y página), recortes de las páginas donde constan, para que puedan verificarlas, y las preguntas que "
+        "podrían formularse a la entidad.",
     ]
     if _url(c):
         lineas.append(f"Proceso en SECOP II: {_url(c)}")
@@ -238,12 +257,56 @@ class _PDF:
         self.pdf.multi_cell(0, alto, _t(texto), new_x="LMARGIN", new_y="NEXT", align=align)
         self.pdf.ln(despues)
 
+    def imagen(self, jpeg: bytes, leyenda: str, sangria: float = 6) -> None:
+        """Pantallazo a lo ancho, con su leyenda debajo; si no cabe en lo que queda de la página, pasa a la siguiente."""
+        from PIL import Image
+
+        ancho_px, alto_px = Image.open(io.BytesIO(jpeg)).size
+        # Un poco más grande que el original (las capturas son de 144 ppp), sin pasarse del ancho de la página
+        ancho = min(self.pdf.epw - sangria, ancho_px / capturas.ESCALA * 25.4 / 72 * 1.25)
+        alto = ancho * alto_px / ancho_px
+        if alto > 150:  # recortes muy altos: se reducen para que quepan en una página
+            ancho, alto = ancho * 150 / alto, 150
+        if self.pdf.will_page_break(alto + 9):
+            self.pdf.add_page()
+        self.pdf.image(io.BytesIO(jpeg), x=self.pdf.l_margin + sangria, w=ancho, h=alto)
+        self.pdf.set_text_color(90, 90, 90)
+        self.p(leyenda, size=8.5, estilo="I", alto=4.2, despues=3, sangria=sangria, align="L")
+        self.pdf.set_text_color(0, 0, 0)
+
     def titulo(self, texto: str) -> None:
         self.pdf.ln(1.5)
         self.p(texto, 11.5, "B", despues=2)
 
     def salida(self) -> bytes:
         return bytes(self.pdf.output())
+
+
+def _introduccion_hechos(ctx: dict[str, Any]) -> str:
+    revisados = ctx.get("revisados") or []
+    if not revisados:
+        return ("Revisé la información pública del contrato en SECOP II y encontré los hechos que relaciono a continuación. "
+                "A mi juicio, ameritan que la autoridad los verifique.")
+    tipos = list(dict.fromkeys(d.get("tipo_nombre") for d in revisados if d.get("tipo_nombre") and d.get("tipo") != "otro"))
+    detalle = f" (entre ellos: {', '.join(t.lower() for t in tipos[:6])})" if tipos else ""
+    return (f"Revisé uno por uno los {len(revisados)} documentos del expediente de este contrato publicados en SECOP II{detalle} "
+            "y encontré los hechos que relaciono a continuación. A mi juicio, ameritan que la autoridad los verifique. En cada "
+            "uno transcribo lo que dice el documento y, cuando es posible, incluyo el recorte de la página donde consta.")
+
+
+# Frases de los hallazgos automáticos pensadas para quien usa Vigía, no para la autoridad
+_FRASES_USUARIO = [
+    (re.compile(r"\s*Verifica cada cita[^.]*\.", re.I), ""),
+    (re.compile(r";?\s*p[ií]del[oa]s? en la petici[oó]n\.?", re.I), "."),
+    (re.compile(r"\bConviene (revisar|verificar)\b", re.I), "Es necesario verificar"),
+    (re.compile(r"\bverif[ií]calo\b|\brev[ií]salo\b", re.I), "debe verificarse"),
+]
+
+
+def _primera_persona(texto: str) -> str:
+    for patron, cambio in _FRASES_USUARIO:
+        texto = patron.sub(cambio, texto)
+    return re.sub(r"\.\.+$", ".", texto.strip())
 
 
 def pdf(ctx: dict[str, Any], clave: str) -> bytes:
@@ -265,8 +328,9 @@ def pdf(ctx: dict[str, Any], clave: str) -> bytes:
           "Constitución Política, Ley 850 de 2003 y Ley 1757 de 2015), presento esta denuncia de forma anónima, por razones de "
           "seguridad. La legislación permite dar trámite a las denuncias anónimas cuando aportan datos concretos y medios de "
           "prueba que permitan verificar los hechos (entre otros, artículo 27 de la Ley 24 de 1992, artículo 38 de la Ley 190 "
-          "de 1995 y artículo 69 de la Ley 906 de 2004). Por eso cada hecho se acompaña de la cita textual del documento "
-          "público donde consta, con el nombre del archivo y la página.")
+          "de 1995 y artículo 69 de la Ley 906 de 2004). Por eso acompaño cada hecho con la cita textual del documento público "
+          "donde consta, el nombre del archivo, la página y, cuando es posible, un recorte (pantallazo) de esa página con el "
+          "texto resaltado.")
 
     doc.titulo("I. DATOS DEL CONTRATO (SECOP II)")
     datos = [
@@ -282,29 +346,48 @@ def pdf(ctx: dict[str, Any], clave: str) -> bytes:
             doc.p(f"{etiqueta}: {valor}", despues=0.8, align="L")
     doc.pdf.ln(2)
 
-    doc.titulo("II. HECHOS Y POSIBLES IRREGULARIDADES")
-    if ctx.get("resumen"):
-        doc.p(ctx["resumen"])
+    doc.titulo("II. HECHOS")
+    doc.p(_introduccion_hechos(ctx))
+    n_imagenes = n_citas = 0
     for i, h in enumerate(ctx["hallazgos"], 1):
-        etiqueta = {"alta": "severidad alta", "media": "severidad media", "baja": "severidad baja"}.get(h.get("severidad"), "")
-        fuente = {"ia": "revisión de documentos", "datos": "datos abiertos de SECOP II"}.get(h.get("origen"), "revisión de documentos")
-        doc.p(f"{i}. {h['titulo']} ({etiqueta}; fuente: {fuente})", estilo="B", despues=1)
+        gravedad = {"alta": "gravedad alta", "media": "gravedad media", "baja": "gravedad baja"}.get(h.get("severidad"), "")
+        doc.p(f"Hecho {i}. {h['titulo']}" + (f" ({gravedad})" if gravedad else ""), estilo="B", despues=1)
         if h.get("detalle"):
-            doc.p(h["detalle"], despues=1.5)
+            lead = "Según los datos abiertos de SECOP II: " if h.get("origen") == "datos" else "Lo que encontré: "
+            doc.p(lead + _primera_persona(h["detalle"]), despues=1.5)
         for e in h.get("evidencia") or []:
-            if not e.get("fragmento"):
+            if not e.get("fragmento") or h.get("origen") == "datos":
                 continue
-            donde = e.get("documento") or ""
-            if e.get("pagina") and str(e.get("pagina")) not in ("s/p", "None"):
-                donde += f", página {e['pagina']}"
-            marca = " [cita comprobada en el documento]" if e.get("verificada") is True else ""
-            doc.p(f"«{e['fragmento'][:600]}» - {donde}{marca}", size=9.5, estilo="I", sangria=6, despues=1, align="L")
+            frag = e["fragmento"][:600]
+            documento = e.get("documento") or ""
+            if " / " in documento and frag.lower().startswith("similitud"):
+                a, b = documento.split(" / ", 1)
+                doc.p(f"Al comparar «{a}» con «{b}» encontré que su texto es prácticamente el mismo ({frag.lower()}).",
+                      size=9.5, sangria=6, despues=1.5, align="L")
+                continue
+            pagina = e.get("pagina") if e.get("pagina") and str(e.get("pagina")) not in ("s/p", "None") else None
+            captura = capturas.para_evidencia(ctx.get("_docs"), documento, pagina, frag)
+            if captura:
+                pagina = pagina or captura["pagina"]
+            donde = f"«{documento}»" + (f", página {pagina}" if pagina else "")
+            doc.p(f"En el documento {donde} consta textualmente:", size=9.5, sangria=6, despues=0.5, align="L")
+            doc.p(f"«{frag}»", size=9.5, estilo="I", sangria=10, despues=1.5, align="L")
+            n_citas += 1
+            if e.get("verificada") is None and h.get("origen") == "ia":
+                doc.p("(Esta cita proviene de un documento escaneado; puede comprobarse en el original.)", size=8.5, sangria=10,
+                      despues=1.5, align="L")
+            if captura:
+                n_imagenes += 1
+                doc.imagen(captura["imagen"], f"Imagen {n_imagenes}. Recorte de la página {captura['pagina']} de "
+                                             f"«{captura['documento']}», tal como está publicado en SECOP II. El resaltado es mío.",
+                           sangria=10)
         if h.get("norma"):
-            doc.p(f"Normas que podrían estar comprometidas: {h['norma']}", size=9.5, despues=3)
+            doc.p(f"Por lo anterior, considero que podrían estar comprometidas estas normas: {h['norma']}", size=9.5, despues=3.5)
         else:
-            doc.pdf.ln(2)
+            doc.pdf.ln(2.5)
 
     doc.titulo("III. SOLICITUD")
+    doc.p("Por lo anterior, respetuosamente solicito:", despues=1.5)
     solicitudes = [
         t["solicitud"],
         "Que se requiera a la entidad los documentos precontractuales, contractuales y de ejecución del contrato, en especial "
@@ -317,6 +400,10 @@ def pdf(ctx: dict[str, Any], clave: str) -> bytes:
 
     if ctx["documentos"] or ctx["preguntas"]:
         doc.titulo("IV. DOCUMENTOS Y PREGUNTAS PARA VERIFICAR CON LA ENTIDAD")
+        doc.p("Para verificar los hechos, sugiero requerir a la entidad los siguientes documentos y que responda las preguntas "
+              "que relaciono:" if ctx["documentos"] and ctx["preguntas"] else
+              "Para verificar los hechos, sugiero requerir a la entidad los siguientes documentos:" if ctx["documentos"] else
+              "Para verificar los hechos, sugiero que la entidad responda estas preguntas:", despues=1.5)
         for d in ctx["documentos"]:
             doc.p(f"- {d}", despues=0.8)
         if ctx["preguntas"]:
@@ -325,17 +412,25 @@ def pdf(ctx: dict[str, Any], clave: str) -> bytes:
                 doc.p(f"{i}. {q}", despues=1)
 
     doc.titulo("V. PRUEBAS")
-    pruebas = ["Documentos públicos del proceso, consultables en SECOP II" + (f": {_url(c)}" if _url(c) else ".")]
-    if ctx.get("revision_id"):
-        pruebas.append("Citas textuales transcritas en el punto II, con el nombre del archivo y la página del expediente.")
+    doc.p("Aporto como pruebas:", despues=1)
+    pruebas = ["Los documentos públicos del proceso, que pueden consultarse en SECOP II" + (f": {_url(c)}" if _url(c) else ".")]
+    if n_citas:
+        pruebas.append((f"Las {n_citas} citas textuales transcritas" if n_citas > 1 else "La cita textual transcrita")
+                       + " en el punto II, con el nombre del archivo y la página donde consta" + ("n." if n_citas > 1 else "."))
+    if n_imagenes:
+        pruebas.append((f"Los {n_imagenes} recortes (pantallazos) de las páginas" if n_imagenes > 1 else
+                        "El recorte (pantallazo) de la página") + (" de los documentos, incluidos" if n_imagenes > 1 else
+                                                                      " del documento, incluido")
+                       + " en el punto II.")
     for p in pruebas:
         doc.p(f"- {p}", despues=1, align="L")
 
     doc.titulo("VI. CONSTANCIA")
-    doc.p("Los hechos se basan exclusivamente en información pública de SECOP II. Se describen como posibles irregularidades que "
-          "ameritan verificación por parte de la autoridad competente; no se imputan conductas a personas determinadas. "
-          "La denuncia se presenta de forma anónima y no indica dirección de notificación: su trámite podrá consultarse por "
-          "los canales públicos de la entidad.")
+    doc.p("Los hechos que expongo se basan exclusivamente en información pública de SECOP II. Para revisar los documentos me "
+          "apoyé en herramientas automáticas de lectura y verifiqué que las citas transcritas aparecen en los documentos que "
+          "indico. Describo los hechos como posibles irregularidades que ameritan verificación por parte de la autoridad "
+          "competente; no imputo conductas a personas determinadas. Presento la denuncia de forma anónima y por eso no indico "
+          "dirección de notificación; consultaré su trámite por los canales públicos de la entidad.")
     return doc.salida()
 
 

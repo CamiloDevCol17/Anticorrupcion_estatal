@@ -167,8 +167,32 @@ def gratis(monkeypatch):
             raise r
         return r
 
+    # Lo que cada servicio dice ofrecer a la clave (como en diciembre de 2026: gemini-2.5-flash retirado para cuentas nuevas)
+    modelos = {
+        "gemini": {"models": [
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 1048576},
+            {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 1048576},
+            {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 1048576},
+            {"name": "models/gemini-2.5-flash-image", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+        ]},
+        "mistral": {"data": [{"id": "mistral-medium-latest", "capabilities": {"completion_chat": True}, "max_context_length": 131072},
+                             {"id": "mistral-embed", "capabilities": {"completion_chat": False}}]},
+    }
+    consultas = []
+
+    def get(url, headers, params=None):
+        consultas.append(url)
+        pid = "gemini" if "googleapis" in url else "mistral"
+        if isinstance(modelos.get(pid), Exception):
+            raise modelos[pid]
+        return _Resp(200, modelos[pid])
+
     monkeypatch.setattr(revision_gratis, "_post", post)
-    return SimpleNamespace(llamadas=llamadas, respuestas=respuestas)
+    monkeypatch.setattr(revision_gratis, "_get", get)
+    revision_gratis._MODELOS_CACHE.clear()
+    revision_gratis._NO_DISPONIBLES.clear()
+    return SimpleNamespace(llamadas=llamadas, respuestas=respuestas, modelos=modelos, consultas=consultas)
 
 
 def test_ia_gratis_estado(gratis, monkeypatch):
@@ -193,33 +217,59 @@ def test_ia_gratis_analiza_y_verifica_citas(gratis):
     assert data["hallazgos"][0]["evidencia"][0]["verificada"] is True
 
 
+def test_ia_gratis_elige_modelo_disponible_y_salta_los_retirados(gratis):
+    docs = _docs()
+    gratis.respuestas += [_Resp(404, {"error": {"message": "models/gemini-3.5-flash is not found for API version v1beta"}}), _ok()]
+    data = revision_gratis.revisar(CONTRATO, docs, [])
+    assert [ll.body["model"] for ll in gratis.llamadas] == ["gemini-3.5-flash", "gemini-2.5-flash"]
+    assert "gemini-2.5-flash" in data["_uso"]["modelo"]
+    assert revision_gratis.estado()["proveedores"][0]["modelo"] == "gemini-2.5-flash"
+    # El retirado no se vuelve a intentar y la lista de modelos no se consulta otra vez
+    revision_gratis.revisar(CONTRATO, docs, [])
+    assert gratis.llamadas[-1].body["model"] == "gemini-2.5-flash" and len(gratis.consultas) == 1
+
+
+def test_ia_gratis_sin_lista_de_modelos_usa_los_de_siempre(gratis):
+    gratis.modelos["gemini"] = ConnectionError("sin internet")
+    revision_gratis.revisar(CONTRATO, _docs(), [])
+    assert gratis.llamadas[0].body["model"] == "gemini-flash-latest"
+
+
 def test_ia_gratis_rota_modelos_y_servicios(gratis):
     docs = _docs()
     gratis.respuestas += [
         _Resp(429, {"error": {"message": "Quota exceeded for metric: generate_content_free_tier_requests, limit: 20 per day"}}),
+        _Resp(429, {"error": {"message": "Resource has been exhausted (daily quota)"}}),
         _Resp(429, {"error": {"message": "Resource has been exhausted (daily quota)"}}),
         _Resp(400, {"message": "Invalid response_format for this model"}),
         _ok(),
     ]
     data = revision_gratis.revisar(CONTRATO, docs, [], dormir=lambda s: None)
     modelos = [ll.body["model"] for ll in gratis.llamadas]
-    assert modelos[:2] == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]  # cuota diaria: siguiente modelo
-    assert "mistral.ai" in gratis.llamadas[2].url  # y luego el siguiente servicio
-    assert "response_format" in gratis.llamadas[2].body and "response_format" not in gratis.llamadas[3].body
+    assert modelos[:3] == ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]  # cuota diaria: siguiente modelo
+    assert "mistral.ai" in gratis.llamadas[3].url and modelos[3] == "mistral-medium-latest"  # y luego el siguiente servicio
+    assert "response_format" in gratis.llamadas[3].body and "response_format" not in gratis.llamadas[4].body
     assert data["_uso"]["proveedor"] == "mistral"
 
 
 def test_ia_gratis_espera_limite_por_minuto_y_reduce_si_es_grande(gratis):
-    docs = _docs()
+    anexo = {"nombre": "anexo_tecnico.pdf", "tipo": "otro", "legible": True,
+             "paginas": [f"Página técnica {i}. " + "Especificación de materiales y cantidades de obra. " * 60 for i in range(200)]}
+    docs = [*_docs(), anexo]
     esperas = []
     gratis.respuestas += [
         _Resp(429, {"error": {"message": "Rate limit reached. Please try again in 7s."}}),
         _Resp(400, {"error": {"message": "The input token count exceeds the maximum context length"}}),
+        _Resp(429, {"error": {"message": "Quota exceeded for metric: generativelanguage.googleapis.com/"
+                                         "generate_content_free_tier_input_token_count, limit: 50000, model: gemini-3.5-flash"}}),
         _ok(),
     ]
     revision_gratis.revisar(CONTRATO, docs, [], dormir=esperas.append)
     assert esperas == [8.0]
-    assert [ll.body["model"] for ll in gratis.llamadas] == ["gemini-2.5-flash"] * 3
+    assert [ll.body["model"] for ll in gratis.llamadas] == ["gemini-3.5-flash"] * 4
+    tamanos = [len(ll.body["messages"][1]["content"]) for ll in gratis.llamadas]
+    assert tamanos[1] == tamanos[0] and tamanos[2] < tamanos[1] and tamanos[3] < tamanos[2]
+    assert tamanos[3] / revision_ia.CHARS_POR_TOKEN < 50000 * 0.8
 
 
 def test_ia_gratis_sin_servicios_o_sin_texto(monkeypatch, gratis):
@@ -472,3 +522,16 @@ def test_api_lote(client, monkeypatch, gratis):
     lote.detener()
     lote._hilo.join(20)
     assert client.post("/api/lote/detener").json()["estado"] in ("detenido", "terminado")
+
+
+def test_api_pantallazo_de_una_cita(client):
+    rev = _subir(client).json()
+    url = f"/api/revisiones/{rev['id']}/captura"
+    r = client.get(url, params={"documento": "estudios_previos.pdf", "cita": "Presupuesto oficial: $ 100.000.000 incluido IVA",
+                                "pagina": "1"})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.headers["x-pagina"] == "1"
+    assert r.content[:3] == b"\xff\xd8\xff"
+    assert client.get(url, params={"documento": "contrato.docx", "cita": "Valor total del contrato"}).status_code == 404
+    assert client.get(url, params={"documento": "estudios_previos.pdf", "cita": "no aparece en ninguna parte"}).status_code == 404
+    assert client.get("/api/revisiones/999999/captura", params={"documento": "a.pdf", "cita": "x"}).status_code == 404
+    assert client.get(url, params={"documento": "a.pdf", "cita": "x" * 2001}).status_code == 422

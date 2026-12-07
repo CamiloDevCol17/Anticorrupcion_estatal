@@ -167,6 +167,30 @@ def _leer_png(png: bytes) -> str:
     return (r.stdout or b"").decode("utf-8", "ignore")
 
 
+def palabras(img: Any) -> list[dict[str, Any]]:
+    """Palabras leídas en una imagen (PIL) con su posición en píxeles, para resaltar citas en los pantallazos."""
+    if not disponible():
+        return []
+    args = [_CACHE["exe"], "stdin", "stdout", "-l", IDIOMA, "--psm", "3"]
+    if _CACHE.get("tessdata"):
+        args += ["--tessdata-dir", _CACHE["tessdata"]]
+    try:
+        r = _run(args + ["tsv"], entrada=_png(img))
+    except subprocess.TimeoutExpired:
+        return []
+    out = []
+    for linea in (r.stdout or b"").decode("utf-8", "ignore").splitlines()[1:]:
+        c = linea.split("\t")
+        if len(c) < 12 or not c[11].strip():
+            continue
+        try:
+            out.append({"texto": c[11], "x": int(c[6]), "y": int(c[7]), "w": int(c[8]), "h": int(c[9]),
+                        "linea": (int(c[2]), int(c[3]), int(c[4]))})
+        except ValueError:
+            continue
+    return out
+
+
 def _png(img: Any) -> bytes:
     buf = io.BytesIO()
     img.convert("L").save(buf, "PNG")

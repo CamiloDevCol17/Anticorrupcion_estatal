@@ -75,6 +75,8 @@ Para que corra solo todos los días sin la API, prográmalo con cron (Linux/macO
 
 ### Desde el dashboard
 
+El dashboard está ordenado en pestañas que siguen el trabajo: **① Contratos en riesgo → ② Revisar en lote → ③ Casos y denuncias**, más **Todos los contratos** y **Estadísticas** (rankings y gráficas). Cada pestaña muestra un contador (contratos de riesgo alto, avance del lote, casos activos) y queda en la dirección (`#lote`, `#casos`…), así que al recargar vuelves a la misma.
+
 - **Revisar primero**: los 15 contratos con mayor prioridad y sus hallazgos; clic para ver el detalle.
 - **Proveedores / Entidades en riesgo**: rankings por contratos de riesgo alto y valor comprometido (clic para filtrar).
 - **Filtros** por nivel de riesgo, regla y orden (prioridad, puntaje, valor, fecha).
@@ -157,7 +159,9 @@ python -m pip install -r backend/requirements.txt
 winget install --id UB-Mannheim.TesseractOCR
 ```
 
-3. **IA gratuita**: crea una clave gratis de Google Gemini en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (no pide tarjeta) y pégala en el dashboard, en **«Revisión en lote → Conectar IA gratuita»**. Queda guardada en el archivo `.env` de tu computador (no se sube a GitHub). Para tener respaldo cuando se agote la cuota diaria, agrega también una clave de [Mistral](https://console.mistral.ai/api-keys) (plan «Experiment», gratis). Groq y [Ollama](https://ollama.com) (modelo local, sin internet) también funcionan.
+3. **IA gratuita**: crea una clave gratis de Google Gemini en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (no pide tarjeta) y pégala en el dashboard, en la pestaña **«Revisar en lote» → «IA gratuita y lector de escaneos»**. Queda guardada en el archivo `.env` de tu computador (no se sube a GitHub). Para tener respaldo cuando se agote la cuota diaria, agrega también una clave de [Mistral](https://console.mistral.ai/api-keys) (plan «Experiment», gratis). Groq y [Ollama](https://ollama.com) (modelo local, sin internet) también funcionan.
+
+**Modelos de IA.** Vigía no depende de un nombre de modelo fijo: consulta a cada servicio qué modelos ofrece a tu clave y usa el mejor disponible (en Gemini, el «flash» más reciente; en Mistral, «medium»). Si Google retira un modelo, como pasó con `gemini-2.5-flash` en diciembre de 2026, Vigía salta al siguiente sin que tengas que cambiar nada. Si quieres fijar uno, usa `VIGIA_GEMINI_MODELO` (ver variables de entorno).
 
 > Los planes gratuitos cambian sin aviso y algunos usan lo que les envías para entrenar sus modelos: los documentos de SECOP II son públicos, pero no subas datos personales. Las cuotas gratuitas alcanzan para decenas de contratos al día por servicio; con varios servicios conectados Vigía pasa al siguiente cuando uno se agota.
 
@@ -166,7 +170,7 @@ winget install --id UB-Mannheim.TesseractOCR
 Al final de cada contrato (en su detalle y en su revisión) aparece **«Denunciar este contrato (anónimo)»**:
 
 - **A quién**: Procuraduría (faltas disciplinarias), Contraloría General o la contraloría territorial (detrimento patrimonial), Fiscalía (si hay hallazgos graves), Personería y Secretaría de Transparencia, con el motivo, correo, web y teléfono de cada una. Las recomendadas se marcan según los hallazgos.
-- **PDF anónimo** por autoridad: hechos con **citas comprobadas** (documento y página), normas, solicitud concreta, documentos a requerir, preguntas para la entidad y enlace al proceso en SECOP II. No incluye ningún dato tuyo.
+- **PDF anónimo** por autoridad, **redactado en primera persona** para que lo lea un funcionario: cada hecho dice «lo que encontré», la **cita textual** (documento y página) y, cuando el documento es PDF o imagen, un **pantallazo de la página con el texto resaltado**; luego las normas, la solicitud concreta, los documentos a requerir, las preguntas para la entidad y el enlace al proceso en SECOP II. No incluye ningún dato tuyo.
 - **Correo ya escrito**: botón que abre tu programa de correo con destinatario, asunto y texto; o copiar el texto.
 
 Las quejas anónimas se tramitan cuando traen hechos concretos y pruebas (Ley 24 de 1992, art. 27; Ley 190 de 1995, art. 38; Ley 906 de 2004, art. 69): por eso el PDF lleva las citas. Envíalas desde un correo creado solo para esto, **lee cada PDF antes de enviarlo** y, si una autoridad no tiene correo en la lista, usa el formulario de su sitio web. Los canales están en `backend/destinatarios.json`, que puedes corregir o ampliar (por ejemplo con la contraloría de tu municipio).
@@ -213,6 +217,8 @@ Verificaciones automáticas (sin costo, sin internet):
    ```
 
    Costo orientativo con el modelo por defecto (`claude-opus-5-5`, US$4 por millón de tokens leídos y US$20 por millón escritos): un expediente de ~150 páginas cuesta del orden de **US$0,40–1**. La pantalla muestra el estimado antes y el costo real después. Puedes cambiar el modelo con `VIGIA_IA_MODELO` y el tope por revisión con `VIGIA_IA_MAX_TOKENS`.
+
+**Pantallazos de cada cita.** Vigía guarda una copia de los PDF e imágenes originales de cada revisión (en `~/.vigia/originales`, identificados por su huella SHA-256) y con ella recorta la parte de la página donde aparece cada cita, con el texto resaltado. En la pantalla, el enlace **«📷 Ver en el documento»** junto a cada cita muestra ese recorte; en el PDF de la denuncia va debajo de la cita. Funciona también con escaneos (ubica el texto con OCR). Los documentos de Word y Excel no tienen pantallazo, y las revisiones hechas antes de esta función tampoco: repítelas para obtenerlos. Puedes borrar esa carpeta cuando quieras para liberar espacio (solo se pierden los pantallazos), o desactivar la copia con `VIGIA_GUARDAR_ORIGINALES=0`.
 
 **Vigía comprueba cada cita de la IA** (por las dos vías) contra el texto de los documentos: marca ✓ las que encuentra (y corrige la página), ⚠ las que no aparecen textualmente, y avisa cuáles vienen de escaneos y hay que comprobar a ojo. **Las citas no encontradas no pasan a las peticiones**, y un hallazgo sin ninguna cita comprobable tampoco.
 
@@ -270,7 +276,10 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_DOCS_DATASET` | Dataset de datos.gov.co con enlaces a documentos de SECOP II | `dmgg-8hin` |
 | `GEMINI_API_KEY` · `MISTRAL_API_KEY` · `GROQ_API_KEY` | Claves de IA gratuita (mejor guardarlas desde el dashboard, que las escribe en `.env`) | — |
 | `VIGIA_IA_GRATIS_ORDEN` | Orden de los servicios gratuitos | `gemini,mistral,groq,ollama` |
-| `VIGIA_GEMINI_MODELO` · `VIGIA_MISTRAL_MODELO` · `VIGIA_OLLAMA_MODELO` | Modelos (separados por coma para tener respaldo) | `gemini-2.5-flash,gemini-2.5-flash-lite` · `mistral-medium-latest,mistral-small-latest` · el primero instalado |
+| `VIGIA_GEMINI_MODELO` · `VIGIA_MISTRAL_MODELO` · `VIGIA_GROQ_MODELO` · `VIGIA_OLLAMA_MODELO` | Fijar los modelos (separados por coma para tener respaldo). Sin esta variable se elige solo el mejor disponible para tu clave | automático · automático · automático · el primero instalado |
+| `VIGIA_GEMINI_MAX_TOKENS` | Tope de tokens de entrada por revisión con Gemini gratis (se reduce solo si el plan gratuito pide menos) | `200000` |
+| `VIGIA_GUARDAR_ORIGINALES` | `0` no guarda copia de los PDF e imágenes originales (sin pantallazos) | `1` |
+| `VIGIA_ORIGINALES_DIR` | Carpeta de los originales para los pantallazos | `~/.vigia/originales` |
 | `VIGIA_IA_GRATIS` | `0` desactiva la IA gratuita | — |
 | `VIGIA_OCR` | `0` desactiva el OCR | — |
 | `VIGIA_TESSERACT` | Ruta de `tesseract.exe` si no está en el lugar habitual | — |
@@ -414,6 +423,7 @@ Cambios de calibración frente a la versión anterior (menos falsos positivos): 
 | POST | `/api/revisiones/{id}/ia` | Lanza o repite el análisis con IA sobre los documentos guardados |
 | GET | `/api/revisiones/{id}/informe.docx` | Informe de la revisión en Word |
 | GET | `/api/revisiones/{id}/paquete.md` · `/api/revisiones/{id}/archivos/{n}` | Expediente para analizar en claude.ai · documento escaneado original |
+| GET | `/api/revisiones/{id}/captura?documento=&cita=&pagina=` | Pantallazo (JPEG) de la página donde aparece la cita, con el texto resaltado; 404 si el documento es Word/Excel o la cita no aparece |
 | POST | `/api/revisiones/{id}/ia-manual` | Guarda la respuesta pegada desde claude.ai (valida el JSON y comprueba las citas) |
 | GET | `/api/ia/estado` | Qué IA está disponible (gratuita y de pago) y si el OCR está listo |
 | POST | `/api/ia/clave` | Guarda la clave de un servicio de IA gratuito en `.env` (solo desde el mismo computador) |

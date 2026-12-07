@@ -167,7 +167,7 @@ def contexto_denuncia(conn, id_contrato: str, rev: dict) -> dict:
         alertas = []
     for a in alertas:
         a["rule_name"] = RULES.get(a["rule_id"], {}).get("nombre", a["rule_id"])
-    return denuncia.contexto(contrato, alertas, rev)
+    return denuncia.contexto(contrato, alertas, rev, revision.cargar_documentos(conn, rev["id"]))
 
 
 def main(argv=None) -> int:
