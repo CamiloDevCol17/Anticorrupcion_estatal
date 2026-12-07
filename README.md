@@ -10,6 +10,7 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 
 ```
 ├── analizar.py                    # ⭐ Análisis masivo en un comando: descarga/importa → 20 reglas → reportes CSV
+├── revisar.py                     # ⭐ Revisión automática de los documentos de uno o muchos contratos
 ├── main.py                        # Ingesta incremental de contratos SECOP II (Socrata API)
 ├── estadisticas.py                # Consultas rápidas de verificación sobre la base local
 ├── analyze_irregularities.py      # Análisis exploratorio de patrones de irregularidad
@@ -22,6 +23,10 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 │   ├── casos.py                   # Agrupa alertas en casos, mide solidez y arma la ruta de denuncia
 │   ├── legal.py                   # Normas, documentos a pedir y autoridad competente por regla
 │   ├── docgen.py                  # Genera peticiones y denuncias en Word (.docx) y paquetes .zip
+│   ├── revision.py                # Lee los documentos del contrato (PDF/Word/Excel/ZIP) y busca irregularidades
+│   ├── revision_ia.py             # Análisis profundo opcional de los documentos con IA (Claude)
+│   ├── secop_docs.py              # Intento de descarga automática de documentos desde SECOP II
+│   ├── seguimiento.py             # Estado de cada caso, radicados, vencimientos e historial
 │   ├── demo_data.py               # Contratos sintéticos con anomalías plantadas (pruebas / demo)
 │   ├── enrich_rues.py             # Enriquecimiento con datos de RUES (Cámara de Comercio)
 │   ├── ingest_procesos.py         # Ingesta de procesos SECOP II (ventanas de licitación)
@@ -121,6 +126,57 @@ Para que los documentos salgan con tus datos, crea `peticionario.json` en la car
 
 > **Antes de radicar**, abre un enlace de SECOP II del anexo y confirma en dos minutos que el valor, las fechas y el proveedor coinciden. Las alertas pueden venir de errores de registro. Afirmar delitos sin pruebas puede constituir injuria o calumnia; por eso los documentos piden información y verificación. Esta orientación no reemplaza la asesoría jurídica.
 
+
+## 🔎 Revisión automática de los documentos del contrato
+
+Leer estudios previos, pliegos, evaluaciones e informes técnicos toma horas. Vigía lo hace por ti: en cualquier contrato (cola de revisión, tabla o caso) pulsa **«Revisión automática de documentos»**, sube los archivos que descargaste de SECOP II (PDF, Word, Excel o un ZIP con todo) o marca **«traerlos de SECOP II automáticamente»**, y recibes la lista de irregularidades con **la cita textual, el documento y la página**, la norma relacionada y la pregunta para hacerle a la entidad.
+
+Verificaciones automáticas (sin costo, sin internet):
+
+| Hallazgo | Qué revisa |
+|---|---|
+| Contrato por encima del presupuesto oficial o del CDP | Montos de estudios previos, pliego y CDP contra el valor del contrato |
+| Valor del contrato distinto al registrado | Valor escrito en el contrato vs. SECOP II |
+| Adiciones > 50 %, modificaciones sucesivas | Otrosíes, adiciones y prórrogas (art. 40 Ley 80) |
+| Anticipo > 50 %, garantía de cumplimiento < 10 % | Cláusulas del pliego y del contrato |
+| Planeación posterior a la firma | Estudios previos, CDP o análisis del sector fechados después del contrato |
+| Acta de inicio antes de la firma, garantía tardía, informes antes del inicio | Coherencia de fechas |
+| Marcas sin «o equivalente» | Especificaciones técnicas que pueden dirigir el proceso |
+| Requisitos posiblemente restrictivos | Experiencia, indicadores financieros o domicilio desproporcionados |
+| Oferente único, varias ofertas rechazadas | Informe de evaluación (¿eran requisitos subsanables?) |
+| Informes de supervisión copiados, «a satisfacción» sin soportes | Similitud entre informes y ausencia de evidencias |
+| Contratista que no coincide | NIT registrado vs. el que aparece en el contrato |
+| Documentos faltantes | Lo que debería existir según la modalidad (estudios previos, CDP, evaluación, informes…) |
+
+**Análisis profundo con IA (opcional).** Si configuras una credencial de Claude, la IA lee el expediente completo, **incluidos los escaneos**, contrasta los documentos entre sí, confirma o descarta las pistas automáticas y redacta los hallazgos con citas y preguntas. Corre en segundo plano y el resultado queda guardado. Para activarla, en la terminal donde levantas el servidor:
+
+```powershell
+ant auth login                         # inicia sesión en tu cuenta de la consola de Claude, o bien:
+$env:ANTHROPIC_API_KEY="tu-clave"      # (setx ANTHROPIC_API_KEY "tu-clave" para dejarla fija)
+```
+
+Costo orientativo con el modelo por defecto (`claude-opus-5-5`, US$4 por millón de tokens leídos y US$20 por millón escritos): un expediente de ~150 páginas cuesta del orden de **US$0,40–1**. La pantalla muestra el estimado antes y el costo real después. Repetir el análisis del mismo expediente reutiliza la caché y cuesta menos. Puedes cambiar el modelo con `VIGIA_IA_MODELO` y el tope por revisión con `VIGIA_IA_MAX_TOKENS`.
+
+**Los hallazgos entran solos en tus documentos**: la petición a la entidad y las solicitudes a los órganos de control incluyen lo encontrado en la revisión documental (con sus citas) y las preguntas y documentos faltantes. También puedes descargar el **informe de revisión en Word** para anexarlo.
+
+**En lote, desde la terminal:**
+
+```bash
+python revisar.py CO1.PCCNTR.123456 descargas/*.pdf        # un contrato
+python revisar.py --carpeta expedientes                     # una subcarpeta por contrato (nombre = ID)
+python revisar.py CO1.PCCNTR.123456 --secop --ia            # traer de SECOP II y analizar con IA
+```
+
+> La descarga automática desde SECOP II es **experimental**: SECOP puede pedir captcha o cambiar su página. Si falla, la pantalla lo dice y basta con subir los archivos descargados a mano. Las verificaciones automáticas buscan indicios en el texto: confirma cada cita en el documento original antes de usarla.
+
+## 🗂️ Seguimiento de casos
+
+Cada caso tiene un **estado** que tú controlas: *sin revisar → en revisión → petición radicada → respuesta recibida → radicado ante órgano de control → cerrado*, o **descartado** si es un falso positivo (desaparece de la lista principal y puedes verlo en el filtro «Descartados»).
+
+- Al registrar la **fecha y el número de radicado**, Vigía calcula cuándo vence la respuesta en días hábiles con los festivos de Colombia (10 días ante la entidad para documentos; 15 ante otras autoridades) y te avisa de los **plazos vencidos** para que presentes tutela o escales el caso.
+- Notas e **historial** de cada cambio.
+- Barra **«Mi seguimiento»** con contadores clicables (en curso, radicados, vencidos, descartados) y exportación a CSV.
+
 ### Calibrar las reglas sin tocar código
 
 Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
@@ -146,6 +202,11 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_INITIAL_DAYS` | Días a descargar con base vacía | `30` |
 | `VIGIA_RULES_CONFIG` | JSON de calibración de reglas | — |
 | `VIGIA_DISABLE_BACKGROUND` | `1` desactiva tareas en segundo plano | — |
+| `ANTHROPIC_API_KEY` | Activa el análisis de documentos con IA (o usa `ant auth login`) | — |
+| `VIGIA_IA_MODELO` | Modelo de IA para la revisión documental | `claude-opus-5-5` |
+| `VIGIA_IA_ESFUERZO` | Profundidad del análisis (`low`…`max`) | `high` |
+| `VIGIA_IA_MAX_TOKENS` | Tope de tokens de entrada por revisión | `400000` |
+| `VIGIA_DOCS_DATASET` | Dataset de datos.gov.co con enlaces a documentos de SECOP II | `dmgg-8hin` |
 
 ### Pruebas
 
@@ -273,10 +334,17 @@ Cambios de calibración frente a la versión anterior (menos falsos positivos): 
 | GET | `/api/reglas` | Catálogo de reglas y alertas por regla |
 | GET | `/api/export/contratos.csv` | Exportar contratos con hallazgos (filtros `nivel`, `regla`, `orden`) |
 | GET | `/api/export/proveedores.csv` / `entidades.csv` | Exportar rankings |
-| GET | `/api/casos` | Casos agrupados con solidez, resumen y autoridades (filtro `solidez_min`) |
+| GET | `/api/casos` | Casos agrupados con solidez, resumen, autoridades y seguimiento (filtros `solidez_min`, `estado`: `activos`, `nuevo`, `en_curso`, `vencidos`, `descartado`, `todos`…) |
 | GET | `/api/casos/{id}` | Detalle del caso: hallazgos, normas, contexto y ruta de radicación |
 | POST | `/api/casos/{id}/documento` | Word para radicar (`tipo`: `peticion_entidad`, `solicitud_contraloria`, `solicitud_procuraduria`, `solicitud_fiscalia`, `solicitud_transparencia`) |
 | POST | `/api/casos/paquete` | ZIP con guía, documentos por caso y seguimiento |
+| PUT | `/api/casos/{id}/seguimiento` | Estado, notas, número y fecha de radicado (calcula el vencimiento) |
+| GET | `/api/seguimiento` · `/api/seguimiento.csv` | Conteo por estado, plazos vencidos o por vencer · exportación |
+| POST | `/api/contratos/{id}/revision` | Revisión de documentos: sube `archivos` (multipart); `?secop=true` intenta traerlos de SECOP II; `?ia=true` añade el análisis con IA |
+| GET | `/api/revisiones/{id}` · `/api/contratos/{id}/revisiones` | Resultado de una revisión · historial del contrato |
+| POST | `/api/revisiones/{id}/ia` | Lanza o repite el análisis con IA sobre los documentos guardados |
+| GET | `/api/revisiones/{id}/informe.docx` | Informe de la revisión en Word |
+| GET | `/api/ia/estado` | Si la IA está disponible, modelo y precio |
 | GET | `/api/departamentos` | Lista de departamentos |
 | GET | `/api/municipios` | Lista de municipios (filtrable por depto) |
 | GET | `/api/enriquecimiento/status` | Estado de enriquecimiento RUES y procesos |

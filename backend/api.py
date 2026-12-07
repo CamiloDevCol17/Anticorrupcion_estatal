@@ -16,6 +16,8 @@ Variables de entorno:
                            nuevos automáticamente (por defecto 6; 0 = apagado)
     VIGIA_INITIAL_DAYS     Días a descargar si la base está vacía (por defecto 30)
     VIGIA_RULES_CONFIG     JSON para activar/desactivar o recalibrar reglas
+    ANTHROPIC_API_KEY      (Opcional) activa el análisis profundo de documentos con IA
+    VIGIA_IA_MODELO        Modelo de IA (por defecto claude-opus-5-5)
 
 Documentación interactiva: http://127.0.0.1:8001/docs
 """
@@ -51,6 +53,10 @@ import db  # noqa: E402
 import docgen  # noqa: E402
 import importer  # noqa: E402
 import reports  # noqa: E402
+import revision  # noqa: E402
+import revision_ia  # noqa: E402
+import secop_docs  # noqa: E402
+import seguimiento  # noqa: E402
 from irregularity_engine import RULES, IrregularityEngine  # noqa: E402
 
 log = logging.getLogger("vigia.api")
@@ -66,12 +72,14 @@ INITIAL_DAYS = int(os.environ.get("VIGIA_INITIAL_DAYS", "30"))
 async def lifespan(_app: FastAPI):
     with get_db() as conn:
         db.init_schema(conn)
+        revision.init_tables(conn)
+        seguimiento.init_tables(conn)
     if os.environ.get("VIGIA_DISABLE_BACKGROUND") != "1":
         threading.Thread(target=_auto_sync_loop, daemon=True).start()
     yield
 
 
-app = FastAPI(title="SECOP Vigía API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="SECOP Vigía API", version="0.3.0", lifespan=lifespan)
 
 # CORS abierto para desarrollo local. Si despliegas esto públicamente,
 # restringe allow_origins a los dominios reales del frontend.
@@ -662,25 +670,254 @@ def _attachment(content: bytes, media: str, filename: str) -> Response:
     return Response(content=content, media_type=media, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+ESTADOS_FILTRO = "^(activos|todos|nuevo|en_curso|vencidos|descartado|cerrado|en_revision|peticion_radicada|respuesta_recibida|escalado)$"
+
+
 @app.get("/api/casos")
 def list_casos(
     f: Filters = Depends(),
     limit: int = Query(30, ge=1, le=500),
     solidez_min: str | None = Query(None, pattern="^(debil|media|fuerte)$"),
+    estado: str = Query("activos", pattern=ESTADOS_FILTRO,
+                        description="activos (oculta descartados y cerrados), todos, nuevo, en_curso, vencidos o un estado concreto"),
 ) -> list[dict[str, Any]]:
-    """Casos (entidad + proveedor) con evidencia agrupada, ordenados por solidez y prioridad."""
+    """Casos (entidad + proveedor) con evidencia agrupada, ordenados por solidez y prioridad, con su seguimiento."""
     where_sql, params = f.where()
     with get_db() as conn:
-        return casos.list_cases(conn, where_sql, params, limit, solidez_min)
+        seg = seguimiento.todos(conn)
+        if estado in ("activos", "todos", "nuevo"):
+            cases = casos.list_cases(conn, where_sql, params, 5000 if estado != "todos" else limit, solidez_min)
+        else:
+            def incluye(s: dict[str, Any]) -> bool:
+                if estado == "en_curso":
+                    return s["estado"] in seguimiento.EN_CURSO
+                if estado == "vencidos":
+                    return s["vencido"]
+                return s["estado"] == estado
+            elegidos = [s for s in seg.values() if incluye(s)]
+            elegidos.sort(key=lambda s: (not s["vencido"], s.get("fecha_vence") or "9999", s.get("actualizado") or ""))
+            cases = casos.summaries_for(conn, [(s["entidad"], s["proveedor_key"]) for s in elegidos])
+    for c in cases:
+        c["seguimiento"] = seg.get(c["id"])
+    if estado == "activos":
+        cases = [c for c in cases if not c["seguimiento"] or c["seguimiento"]["estado"] not in ("descartado", "cerrado")]
+    elif estado == "nuevo":
+        cases = [c for c in cases if not c["seguimiento"] or c["seguimiento"]["estado"] == "nuevo"]
+    return cases[:limit]
 
 
 @app.get("/api/casos/{case_id}")
 def get_caso(case_id: str) -> dict[str, Any]:
     with get_db() as conn:
-        case = casos.get_case(conn, case_id)
+        seg = seguimiento.obtener(conn, case_id)
+        case = casos.get_case(conn, case_id, seg["entidad"] if seg else None, seg["proveedor_key"] if seg else None)
     if not case:
         raise HTTPException(status_code=404, detail="Caso no encontrado (¿se volvió a ejecutar el análisis?)")
+    case["seguimiento"] = seg
     return case
+
+
+# ---------------------------------------------------------------------------
+# Seguimiento de casos (estado, radicados, vencimientos)
+# ---------------------------------------------------------------------------
+
+class SeguimientoIn(BaseModel):
+    estado: str | None = None
+    notas: str | None = None
+    radicado_numero: str | None = None
+    radicado_ante: str | None = None
+    fecha_radicado: str | None = None
+    fecha_vence: str | None = None
+
+
+@app.get("/api/seguimiento")
+def resumen_seguimiento() -> dict[str, Any]:
+    """Conteo por estado, casos con plazo vencido o por vencer y la lista de estados posibles."""
+    with get_db() as conn:
+        res = seguimiento.resumen(conn)
+    res["estados"] = seguimiento.ESTADOS
+    return res
+
+
+@app.get("/api/casos/{case_id}/seguimiento")
+def get_seguimiento(case_id: str) -> dict[str, Any]:
+    with get_db() as conn:
+        return seguimiento.obtener(conn, case_id) or {"case_id": case_id, "estado": "nuevo", "historial": []}
+
+
+@app.put("/api/casos/{case_id}/seguimiento")
+def put_seguimiento(case_id: str, datos: SeguimientoIn) -> dict[str, Any]:
+    """Actualiza estado, notas o radicado. Si se indica fecha de radicado, calcula el vencimiento en días hábiles."""
+    with get_db() as conn:
+        actual = seguimiento.obtener(conn, case_id, historial=False)
+        info: dict[str, Any] = {}
+        if not actual or not actual.get("proveedor_key"):
+            case = casos.get_case(conn, case_id)
+            if not case:
+                raise HTTPException(status_code=404, detail="Caso no encontrado")
+            info = {"entidad": case["entidad"], "proveedor_key": case["proveedor_key"], "proveedor": case["proveedor"]}
+        try:
+            return seguimiento.guardar(conn, case_id, datos.model_dump(exclude_unset=True), **info)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/seguimiento.csv")
+def export_seguimiento() -> Response:
+    with get_db() as conn:
+        rows = [{
+            "caso": s["case_id"], "estado": s["estado_nombre"], "entidad": s["entidad"], "proveedor": s["proveedor"],
+            "radicado_ante": s["radicado_ante"], "numero_radicado": s["radicado_numero"], "fecha_radicado": s["fecha_radicado"],
+            "vence": s["fecha_vence"], "vencido": "SI" if s["vencido"] else "", "notas": s["notas"], "actualizado": s["actualizado"],
+        } for s in seguimiento.todos(conn).values()]
+    return _csv_response(reports.to_csv(rows), "seguimiento_casos.csv")
+
+
+# ---------------------------------------------------------------------------
+# Revisión automática de documentos del contrato
+# ---------------------------------------------------------------------------
+
+_IA_EN_CURSO: set[int] = set()
+_IA_LOCK = threading.Lock()
+
+
+def _contrato(conn: sqlite3.Connection, id_contrato: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM contratos WHERE id_contrato = ?", (id_contrato,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Contrato no encontrado")
+    c = dict(row)
+    c.pop("raw_json", None)
+    return c
+
+
+def _lanzar_ia(rid: int, contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]]) -> None:
+    with _IA_LOCK:
+        if rid in _IA_EN_CURSO:
+            return
+        _IA_EN_CURSO.add(rid)
+
+    def run() -> None:
+        try:
+            data = revision_ia.revisar(contrato, docs, pistas)
+            uso = data.get("_uso", {})
+            with get_db() as conn:
+                revision.actualizar_ia(conn, rid, "listo", data, None, uso.get("modelo"), uso.get("costo_usd"))
+        except revision_ia.RevisionIAError as exc:
+            with get_db() as conn:
+                revision.actualizar_ia(conn, rid, "error", error=str(exc))
+        except Exception as exc:  # noqa: BLE001
+            log.error("Revisión con IA %s falló: %s\n%s", rid, exc, traceback.format_exc())
+            with get_db() as conn:
+                revision.actualizar_ia(conn, rid, "error", error=f"Error inesperado: {exc}")
+        finally:
+            with _IA_LOCK:
+                _IA_EN_CURSO.discard(rid)
+
+    threading.Thread(target=run, daemon=True, name=f"ia-{rid}").start()
+
+
+@app.get("/api/ia/estado")
+def ia_estado() -> dict[str, Any]:
+    """Si el análisis con IA está disponible, con qué modelo y a qué precio."""
+    return revision_ia.estado()
+
+
+@app.post("/api/contratos/{id_contrato}/revision")
+def revisar_documentos(
+    id_contrato: str,
+    archivos: list[UploadFile] = File(default=[]),
+    secop: bool = Query(False, description="Intentar traer los documentos de SECOP II automáticamente"),
+    ia: bool = Query(False, description="Además, análisis profundo con IA (requiere ANTHROPIC_API_KEY)"),
+) -> dict[str, Any]:
+    """Lee los documentos del contrato (subidos y/o de SECOP II), busca irregularidades y guarda la revisión."""
+    with get_db() as conn:
+        contrato = _contrato(conn, id_contrato)
+    entradas: list[tuple[str, bytes]] = []
+    for f in archivos[: revision.MAX_FILES]:
+        data = f.file.read(revision.MAX_FILE_BYTES + 1)
+        entradas.append((f.filename or "documento", data))
+    fuentes: list[str] = []
+    if archivos:
+        fuentes.append(f"{len(entradas)} archivo(s) subidos por ti.")
+    if secop:
+        bajados, registro = secop_docs.buscar(contrato)
+        entradas.extend(bajados)
+        fuentes.extend(registro)
+    if not entradas:
+        raise HTTPException(status_code=400, detail=" ".join(fuentes) if fuentes else
+                            "Sube los documentos del contrato (PDF, Word, Excel o ZIP) o activa la búsqueda en SECOP II.")
+    docs: list[dict[str, Any]] = []
+    for nombre, data in entradas:
+        docs.extend(revision.extract(nombre, data))
+    docs = docs[: revision.MAX_FILES]
+    resultado = revision.analizar(contrato, docs)
+    ia_info = revision_ia.estado() if ia else None
+    ia_estado = "no_solicitada"
+    if ia:
+        ia_estado = "procesando" if ia_info["disponible"] else "no_disponible"
+    with get_db() as conn:
+        rid = revision.guardar(conn, id_contrato, resultado, docs, fuentes, ia_estado)
+        if ia and not ia_info["disponible"]:
+            revision.actualizar_ia(conn, rid, "no_disponible", error=ia_info["motivo"])
+    if ia_estado == "procesando":
+        _lanzar_ia(rid, contrato, docs, resultado["hallazgos"])
+    with get_db() as conn:
+        out = revision.obtener(conn, rid)
+    out["ia_estimacion"] = revision_ia.estimar(docs) if ia else None
+    return out
+
+
+@app.post("/api/revisiones/{rid}/ia")
+def revision_con_ia(rid: int) -> dict[str, Any]:
+    """Lanza (o repite) el análisis con IA sobre los documentos ya guardados de una revisión."""
+    info = revision_ia.estado()
+    if not info["disponible"]:
+        raise HTTPException(status_code=400, detail=info["motivo"])
+    with get_db() as conn:
+        rev = revision.obtener(conn, rid)
+        if not rev:
+            raise HTTPException(status_code=404, detail="Revisión no encontrada")
+        contrato = _contrato(conn, rev["id_contrato"])
+        docs = revision.cargar_documentos(conn, rid)
+        est = revision_ia.estimar(docs)
+        if est["excede_tope"]:
+            raise HTTPException(status_code=400, detail=f"Expediente demasiado grande (~{est['tokens_aprox']:,} tokens).")
+        revision.actualizar_ia(conn, rid, "procesando")
+    _lanzar_ia(rid, contrato, docs, rev["hallazgos"])
+    with get_db() as conn:
+        out = revision.obtener(conn, rid)
+    out["ia_estimacion"] = est
+    return out
+
+
+@app.get("/api/revisiones/{rid}")
+def get_revision(rid: int) -> dict[str, Any]:
+    with get_db() as conn:
+        rev = revision.obtener(conn, rid)
+    if not rev:
+        raise HTTPException(status_code=404, detail="Revisión no encontrada")
+    if rev["ia_estado"] == "procesando" and rid not in _IA_EN_CURSO:
+        rev["ia_estado"] = "error"
+        rev["ia_error"] = "El análisis se interrumpió (¿se reinició el servidor?). Vuelve a lanzarlo."
+    return rev
+
+
+@app.get("/api/contratos/{id_contrato}/revisiones")
+def list_revisiones(id_contrato: str) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        return revision.listar(conn, id_contrato)
+
+
+@app.get("/api/revisiones/{rid}/informe.docx")
+def informe_revision(rid: int) -> Response:
+    """Informe en Word de la revisión documental, para adjuntar a la petición o denuncia."""
+    with get_db() as conn:
+        rev = revision.obtener(conn, rid)
+        if not rev:
+            raise HTTPException(status_code=404, detail="Revisión no encontrada")
+        contrato = _contrato(conn, rev["id_contrato"])
+    content = docgen.informe_revision(contrato, rev)
+    return _attachment(content, DOCX_MIME, f"revision_documental_{docgen._slug(rev['id_contrato'], 40)}_{rid}.docx")
 
 
 @app.post("/api/casos/{case_id}/documento")
@@ -744,17 +981,21 @@ def enrichment_status() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 FRONTEND_DIR = BACKEND_DIR.parent / "frontend"
 
+# El navegador debe revalidar siempre el HTML/JS/CSS: así una actualización del
+# código nunca deja la página a medias (p. ej. «Cargando casos…» con JS viejo).
+NO_CACHE = {"Cache-Control": "no-cache, must-revalidate"}
+
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static-files")
 
     @app.get("/")
     def serve_index() -> FileResponse:
-        return FileResponse(FRONTEND_DIR / "index.html")
+        return FileResponse(FRONTEND_DIR / "index.html", headers=NO_CACHE)
 
     @app.get("/{full_path:path}")
     def serve_frontend_files(full_path: str) -> FileResponse:
         file_path = (FRONTEND_DIR / full_path).resolve()
         # Evita path traversal (../../etc/passwd)
         if FRONTEND_DIR.resolve() in file_path.parents and file_path.is_file():
-            return FileResponse(file_path)
-        return FileResponse(FRONTEND_DIR / "index.html")
+            return FileResponse(file_path, headers=NO_CACHE)
+        return FileResponse(FRONTEND_DIR / "index.html", headers=NO_CACHE)

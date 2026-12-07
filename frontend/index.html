@@ -7,9 +7,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
+<div id="version-banner" hidden style="background:#B33F32;color:#fff;padding:10px 16px;font:14px/1.4 system-ui,sans-serif;text-align:center">
+  Tu navegador está usando una versión anterior del panel guardada en caché. Presiona <strong>Ctrl + F5</strong> (en Mac: <strong>Cmd + Shift + R</strong>) para cargar la nueva.
+</div>
 
 <div class="page">
 
@@ -152,6 +155,15 @@
       <header class="panel__head">
         <h2>Casos listos para radicar</h2>
         <div class="panel__tools">
+          <select id="casos-estado" class="mini-select" aria-label="Estado de seguimiento">
+            <option value="activos">Activos (sin descartados)</option>
+            <option value="nuevo">Sin revisar</option>
+            <option value="en_curso">En curso (revisión / radicados)</option>
+            <option value="vencidos">Plazo de respuesta vencido</option>
+            <option value="descartado">Descartados</option>
+            <option value="cerrado">Cerrados</option>
+            <option value="todos">Todos</option>
+          </select>
           <select id="casos-solidez" class="mini-select" aria-label="Solidez mínima">
             <option value="">Toda evidencia</option>
             <option value="media">Media o fuerte</option>
@@ -160,7 +172,7 @@
           <button class="btn btn--small btn--primary" id="casos-zip" type="button">Descargar todos los documentos (.zip)</button>
         </div>
       </header>
-      <p class="panel__note">Cada caso agrupa los contratos con hallazgos entre una entidad y un proveedor. Para cada uno se genera en Word la <strong>petición a la entidad</strong> (paso 1) y las <strong>solicitudes a los órganos de control</strong> (paso 2). Abre el caso para ver la ruta y dónde radicar.</p>
+      <p class="panel__note">Cada caso agrupa los contratos con hallazgos entre una entidad y un proveedor. Para cada uno se genera en Word la <strong>petición a la entidad</strong> (paso 1) y las <strong>solicitudes a los órganos de control</strong> (paso 2). Abre el caso para ver la ruta y dónde radicar, marcar su estado (radicado, descartado…) y lanzar la <strong>revisión automática de los documentos</strong> de cada contrato.</p>
       <details class="pet-form" id="pet-form">
         <summary>Tus datos para llenar los documentos (se guardan solo en este navegador)</summary>
         <div class="pet-grid">
@@ -173,6 +185,7 @@
         </div>
         <p class="panel__hint">Si los dejas vacíos, los documentos salen con esos campos resaltados en amarillo para completarlos a mano.</p>
       </details>
+      <div id="seg-resumen" class="seg-resumen"></div>
       <div id="casos-list" class="casos-list"><p class="panel__note">Cargando casos…</p></div>
     </article>
 
@@ -292,6 +305,12 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-<script src="apps.js"></script>
+<script src="apps.js?v=4"></script>
+<script>
+  // Si el navegador sigue usando un apps.js viejo (caché), se avisa en vez de quedarse «Cargando…».
+  setTimeout(function () {
+    if (window.VIGIA_JS_VERSION !== "4") document.getElementById("version-banner").hidden = false;
+  }, 3000);
+</script>
 </body>
 </html>

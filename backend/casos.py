@@ -25,6 +25,8 @@ from legal import AUTORIDADES, DOCUMENTOS_BASE, LEGAL, SOLIDEZ_ORDEN, contralori
 
 STRONG_RULES = [r for r, v in LEGAL.items() if v["solidez"] == "fuerte"]
 AUTORIDAD_ORDEN = ["entidad", "contraloria", "procuraduria", "fiscalia"]
+# id de caso -> (entidad, proveedor_key), para abrir un caso sin recalcular todos
+_KEYS: dict[str, tuple[str | None, str]] = {}
 
 
 def case_id(entidad: str | None, proveedor_key: str | None) -> str:
@@ -191,17 +193,33 @@ def list_cases(conn: sqlite3.Connection, where_sql: str = "", params: list[Any] 
     if solidez_min:
         cases = [c for c in cases if SOLIDEZ_ORDEN[c["solidez"]] >= SOLIDEZ_ORDEN[solidez_min]]
     cases.sort(key=lambda c: (SOLIDEZ_ORDEN[c["solidez"]], c["prioridad"]), reverse=True)
+    for c in cases:
+        _KEYS[c["id"]] = (c["entidad"], c["proveedor_key"])
+    return [_summary(c) for c in cases[:limit]]
+
+
+def _summary(c: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": c["id"], "entidad": c["entidad"], "proveedor_key": c["proveedor_key"], "departamento": c["departamento"], "municipio": c["municipio"],
+        "proveedor": c["proveedor"], "documento_proveedor": c["documento_proveedor"],
+        "num_contratos": c["num_contratos"], "valor_total": c["valor_total"], "riesgo_max": c["riesgo_max"],
+        "prioridad": c["prioridad"], "solidez": c["solidez"],
+        "reglas": [{"id": r, "nombre": RULES[r]["nombre"], "solidez": LEGAL[r]["solidez"]} for r in c["reglas"]],
+        "resumen": _titular(c),
+        "autoridades": _autoridades(c["reglas"], c["solidez"]),
+        "contratos_ids": [x["id_contrato"] for x in c["contratos"][:50]],
+    }
+
+
+def summaries_for(conn: sqlite3.Connection, pares: list[tuple[str | None, str]]) -> list[dict[str, Any]]:
+    """Resumen de casos concretos (los que el usuario está siguiendo), sin importar los filtros."""
     out = []
-    for c in cases[:limit]:
-        out.append({
-            "id": c["id"], "entidad": c["entidad"], "proveedor_key": c["proveedor_key"], "departamento": c["departamento"], "municipio": c["municipio"],
-            "proveedor": c["proveedor"], "documento_proveedor": c["documento_proveedor"],
-            "num_contratos": c["num_contratos"], "valor_total": c["valor_total"], "riesgo_max": c["riesgo_max"],
-            "prioridad": c["prioridad"], "solidez": c["solidez"],
-            "reglas": [{"id": r, "nombre": RULES[r]["nombre"], "solidez": LEGAL[r]["solidez"]} for r in c["reglas"]],
-            "resumen": _titular(c),
-            "autoridades": _autoridades(c["reglas"], c["solidez"]),
-        })
+    for entidad, key in pares:
+        if not key:
+            continue
+        cond, param = _key_condition(key)
+        groups = _group(_candidate_rows(conn, "", [], f"c.nombre_entidad IS ? AND {cond}", (entidad, param)))
+        out.extend(_summary(c) for c in groups.values())
     return out
 
 
@@ -216,6 +234,8 @@ def _titular(c: dict[str, Any]) -> str:
 def get_case(conn: sqlite3.Connection, cid: str, entidad: str | None = None,
              proveedor_key: str | None = None) -> dict[str, Any] | None:
     """Detalle completo del caso, con alertas, contexto y ruta de denuncia."""
+    if not proveedor_key and cid in _KEYS:
+        entidad, proveedor_key = _KEYS[cid]
     if proveedor_key and case_id(entidad, proveedor_key) == cid:
         cond, param = _key_condition(proveedor_key)
         groups = _group(_candidate_rows(conn, "", [], f"c.nombre_entidad IS ? AND {cond}", (entidad, param)))
@@ -275,6 +295,25 @@ def get_case(conn: sqlite3.Connection, cid: str, entidad: str | None = None,
     preguntas = list(OrderedDict.fromkeys(q for r in case["reglas"] for q in LEGAL[r]["preguntas"]))
     autoridades = _autoridades(case["reglas"], case["solidez"])
 
+    # Revisión documental de los contratos del caso (si el usuario la hizo)
+    revision_documental = []
+    try:
+        import revision
+        for idc, rev in revision.ultimas(conn, ids).items():
+            hs = revision.hallazgos_finales(rev)
+            ia = rev.get("ia") or {}
+            revision_documental.append({
+                "id_contrato": idc, "revision_id": rev["id"], "fecha": rev["creado"], "nivel": rev["nivel"],
+                "con_ia": rev.get("ia_estado") == "listo", "hallazgos": hs,
+                "faltantes": list(dict.fromkeys(rev.get("faltantes", []) + ia.get("documentos_faltantes", []))),
+                "preguntas": list(dict.fromkeys([h["pregunta"] for h in hs if h.get("pregunta")] + ia.get("preguntas_peticion", []))),
+            })
+    except sqlite3.Error:
+        revision_documental = []
+    for rd in revision_documental:
+        documentos += [f for f in rd["faltantes"] if f not in documentos]
+        preguntas += [q for q in rd["preguntas"] if q not in preguntas]
+
     hoy = date.today()
     vence = sumar_dias_habiles(hoy, 10)
     ruta = [
@@ -308,7 +347,9 @@ def get_case(conn: sqlite3.Connection, cid: str, entidad: str | None = None,
         "resumen": _narrativa(case, hallazgos, contexto),
         "vence_respuesta": vence.isoformat(),
         "contraloria_sugerida": contraloria_sugerida(case["entidad"], case["departamento"]),
+        "revision_documental": revision_documental,
     })
+    _KEYS[cid] = (case["entidad"], case["proveedor_key"])
     return case
 
 
