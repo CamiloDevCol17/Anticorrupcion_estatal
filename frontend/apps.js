@@ -5,7 +5,7 @@
 // detalle de hallazgos, importación de archivos y sincronización con progreso.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "8"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "9"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -1317,6 +1317,13 @@ function closeModal() {
 function describeJob(job) {
   if (!job || job.status !== "running") return null;
   if (job.step === "descargando") return `Descargando contratos de SECOP II… ${fmtNum(job.descargados || 0)} recibidos`;
+  if (job.step === "procesos") {
+    const p = job.procesos || {};
+    return p.total
+      ? `Descargando procesos de licitación (fechas y oferentes)… ${fmtNum(p.hechos || 0)} de ${fmtNum(p.total)}`
+      : "Buscando procesos de licitación por descargar…";
+  }
+  if (job.step === "registros de sanciones") return "Descargando registros de sanciones (Procuraduría y multas SECOP)…";
   if (job.step === "analizando") {
     const p = job.scan_progress || {};
     const rule = state.rules[p.step]?.nombre || p.step || "";

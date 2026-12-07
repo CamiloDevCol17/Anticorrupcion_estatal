@@ -136,32 +136,68 @@ def init_schema(conn: sqlite3.Connection) -> None:
     backfill_normalized(conn)
 
 
+def _sql_nulos(expr: str) -> str:
+    """Equivalente en SQL de clean_str() para un texto: None si está vacío o es «no definido», etc."""
+    nulos = ", ".join("'" + n.replace("'", "''") + "'" for n in sorted(_NULLS))
+    return f"(CASE WHEN trim({expr}) = '' OR lower(trim({expr})) IN ({nulos}) THEN NULL ELSE trim({expr}) END)"
+
+
+# Migraciones que solo agregan columnas que salen directo de raw_json: se hacen con un UPDATE en SQL
+# (segundos) en lugar de re-normalizar cada contrato en Python (minutos con cientos de miles).
+def _migraciones_sql() -> dict[int, str]:
+    return {
+        # 3 → 4: orden de la entidad (nacional / territorial), usado por R23.
+        3: "orden_entidad = " + _sql_nulos(
+            "COALESCE(NULLIF(json_extract(raw_json, '$.orden'), ''), json_extract(raw_json, '$.orden_entidad'))"),
+    }
+
+
 def backfill_normalized(conn: sqlite3.Connection, chunk: int = 5000) -> int:
-    """Re-normaliza contratos ingeridos con una versión anterior del esquema."""
+    """Re-normaliza contratos ingeridos con una versión anterior del esquema (una sola vez por versión)."""
+    pendientes = conn.execute(
+        "SELECT COUNT(*) FROM contratos WHERE schema_version IS NULL OR schema_version < ?", (SCHEMA_VERSION,)
+    ).fetchone()[0]
+    if not pendientes:
+        return 0
+    print(f"🔧 Actualizando la base de datos a la versión {SCHEMA_VERSION}: {pendientes:,} contratos "
+          "(solo se hace una vez)…", flush=True)
     total = 0
+    # Camino rápido: versiones cuya diferencia es una columna que se lee de raw_json con SQL.
+    migraciones = _migraciones_sql()
+    for version in range(min(migraciones), SCHEMA_VERSION):
+        if version not in migraciones:
+            break
+        try:
+            cur = conn.execute(
+                f"UPDATE contratos SET {migraciones[version]}, schema_version = ? "
+                "WHERE schema_version = ? AND json_valid(raw_json)", (version + 1, version))
+        except sqlite3.OperationalError:  # SQLite sin funciones JSON: se usa el camino general
+            break
+        conn.commit()
+        total += cur.rowcount
+    # Camino general: re-normalizar desde raw_json lo que quede.
     while True:
         rows = conn.execute(
-            "SELECT raw_json FROM contratos WHERE schema_version IS NULL OR schema_version < ? LIMIT ?",
+            "SELECT rowid, raw_json FROM contratos WHERE schema_version IS NULL OR schema_version < ? LIMIT ?",
             (SCHEMA_VERSION, chunk),
         ).fetchall()
         if not rows:
             break
         records = []
-        for (raw,) in rows:
+        for _rowid, raw in rows:
             try:
                 records.append(json.loads(raw))
             except (TypeError, json.JSONDecodeError):
                 continue
-        if not records:
-            # raw_json corrupto: marcar para no iterar infinitamente
-            conn.execute(
-                "UPDATE contratos SET schema_version = ? WHERE schema_version IS NULL OR schema_version < ?",
-                (SCHEMA_VERSION, SCHEMA_VERSION),
-            )
-            break
         upsert_records(conn, records, keep_ingested_at=True)
+        # Marcar las filas leídas aunque su raw_json esté dañado o ya no produzca el mismo id:
+        # así el ciclo nunca vuelve a leer las mismas filas.
+        conn.executemany("UPDATE contratos SET schema_version = ? WHERE rowid = ?",
+                         [(SCHEMA_VERSION, r[0]) for r in rows])
         conn.commit()
-        total += len(records)
+        total += len(rows)
+        print(f"   {min(total, pendientes):,} de {pendientes:,}…", flush=True)
+    print("✅ Base de datos actualizada.", flush=True)
     return total
 
 

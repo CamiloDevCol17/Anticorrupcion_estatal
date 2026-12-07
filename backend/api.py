@@ -60,6 +60,7 @@ import denuncia  # noqa: E402
 import docgen  # noqa: E402
 import expediente  # noqa: E402
 import importer  # noqa: E402
+import ingest_procesos  # noqa: E402
 import lote as lote_mod  # noqa: E402
 import registros  # noqa: E402
 import reports  # noqa: E402
@@ -180,12 +181,33 @@ def _ingest_and_scan(lookback_days: int, departamento: str | None = None) -> Cal
             default_lookback_days=lookback_days,
             progress_cb=progress,
         )
+        procesos = _actualizar_procesos(job)
         _actualizar_registros(job)
         job["step"] = "analizando"
         scan = irregularity_engine.run_full_scan()
-        return {"descargados": downloaded, "scan": scan}
+        return {"descargados": downloaded, "procesos": procesos, "scan": scan}
 
     return work
+
+
+def _actualizar_procesos(job: dict[str, Any]) -> dict[str, Any] | None:
+    """Procesos de licitación (fechas y oferentes) de los contratos que aún no los tienen, para la
+    regla R15. Solo los de convocatoria pública. Si falla, el escaneo sigue."""
+    if os.environ.get("VIGIA_PROCESOS", "1") == "0":
+        return None
+    job["step"] = "procesos"
+    job["procesos"] = {"hechos": 0, "total": 0}
+
+    def progreso(hechos: int, total: int) -> None:
+        job["procesos"] = {"hechos": hechos, "total": total}
+
+    try:
+        ingest_procesos.DB_PATH = DB_PATH  # la misma base que usa la API
+        return ingest_procesos.ingest_contratos(progreso=progreso, silencioso=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudieron descargar los procesos de licitación: %s", exc)
+        job["aviso_procesos"] = str(exc)
+    return None
 
 
 def _actualizar_registros(job: dict[str, Any], forzar: bool = False) -> dict[str, Any] | None:

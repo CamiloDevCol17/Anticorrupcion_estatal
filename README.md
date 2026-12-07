@@ -287,6 +287,7 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_TESSERACT` | Ruta de `tesseract.exe` si no está en el lugar habitual | — |
 | `VIGIA_OCR_MAX_PAGINAS` · `VIGIA_OCR_DPI` | Páginas máximas por documento a leer con OCR · resolución | `150` · `200` |
 | `VIGIA_LOTE_PAUSA` | Segundos entre contratos del lote (para no saturar SECOP II) | `3` |
+| `VIGIA_PROCESOS` | `0` no descarga los procesos de licitación de los contratos nuevos al pulsar «Actualizar SECOP» | — |
 | `VIGIA_REGISTROS` | `0` no descarga los registros de sanciones (SIRI y multas) antes de analizar | — |
 | `VIGIA_REGISTROS_DIAS` | Días que dura la copia local de los registros de sanciones antes de volver a descargarla | `7` |
 | `VIGIA_EXPEDIENTE_HORAS` | Horas que se reutiliza el expediente en vivo de un contrato antes de volver a consultarlo | `12` |
@@ -335,6 +336,8 @@ python main.py --departamento "Antioquia"
 
 ### 4. (Opcional) Ingesta de procesos y enriquecimiento RUES
 
+**Desde el navegador no hace falta nada de esto**: el botón «Actualizar SECOP» del dashboard descarga los contratos nuevos, sus procesos de licitación (R15) y los registros de sanciones (R21 y R22), y luego analiza todo, mostrando el progreso de cada paso. Con 210.000 contratos tarda menos de un minuto. Los comandos de abajo son la alternativa desde la consola.
+
 ```bash
 # Descargar los procesos de licitación de tus contratos (habilita regla R15).
 # Solo pide los que faltan y solo los que tienen convocatoria pública (la directa y el régimen especial,
@@ -351,7 +354,7 @@ python backend/enrich_rues.py
 python backend/registros.py            # --forzar para descargar aunque la copia sea reciente
 ```
 
-> Si ya tenías procesos descargados con una versión anterior, vuelve a ejecutar `python backend/ingest_procesos.py` (vuelve a pedir solo los procesos guardados con la versión vieja): antes se leían mal la fecha de cierre y el número de oferentes, y R15 casi no se activaba. La columna nueva `orden_entidad` (nacional/territorial, usada por R23) se completa sola al iniciar la API.
+> Si ya tenías procesos descargados con una versión anterior, pulsa «Actualizar SECOP» (o ejecuta `python backend/ingest_procesos.py`): se vuelven a pedir solo los procesos guardados con la versión vieja, que leía mal la fecha de cierre y el número de oferentes (por eso R15 casi no se activaba). La columna nueva `orden_entidad` (nacional/territorial, usada por R23) se completa sola la primera vez que arranca la API: unos segundos, con un mensaje en la consola.
 
 ### 5. Levantar la API y el dashboard
 

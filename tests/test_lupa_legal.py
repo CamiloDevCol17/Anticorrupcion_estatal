@@ -470,3 +470,57 @@ def test_api_expediente_sin_red(api_client, monkeypatch):
     monkeypatch.setattr(api.expediente, "descargar", caida)
     r = c.get("/api/contratos/CO1.PCCNTR.9/expediente")
     assert r.status_code == 502 and "SECOP II" in r.json()["detail"]
+
+
+def test_dashboard_descarga_procesos_al_actualizar(api_client, monkeypatch):
+    """El botón «Actualizar» del dashboard también trae los procesos de licitación (R15), con progreso."""
+    c, api = api_client
+    conn = db.connect(api.DB_PATH)
+    conn.execute("UPDATE contratos SET proceso_de_compra = 'CO1.BDOS.' || rowid")
+    conn.commit()
+    conn.close()
+    monkeypatch.delenv("VIGIA_PROCESOS", raising=False)
+    monkeypatch.setattr(api.ingest_procesos, "_abrir", lambda url: [
+        {"id_del_portafolio": i, "fecha_de_publicacion_del": "2025-04-01T00:00:00.000",
+         "fecha_de_recepcion_de": "2025-04-01T00:00:00.000", "proveedores_unicos_con": "1", "adjudicado": "Si"}
+        for i in ("CO1.BDOS.1", "CO1.BDOS.2")])
+    job = {}
+    res = api._actualizar_procesos(job)
+    assert res == {"pedidos": 2, "encontrados": 2, "fallidos": 0}
+    assert job["step"] == "procesos" and job["procesos"] == {"hechos": 2, "total": 2}
+    scan = c.post("/api/scan/run").json()
+    assert scan["status"] == "ok" and scan["by_rule"]["R15_VENTANA_LICITACION_CORTA"] >= 2
+
+    # Sin red el escaneo sigue: solo queda un aviso.
+    def caida(url):
+        raise OSError("sin red")
+    monkeypatch.setattr(api.ingest_procesos, "_abrir", caida)
+    monkeypatch.setattr(api.ingest_procesos.time, "sleep", lambda s: None)
+    conn = db.connect(api.DB_PATH)
+    conn.execute("DELETE FROM procesos")
+    conn.commit()
+    conn.close()
+    job = {}
+    assert api._actualizar_procesos(job)["fallidos"] == 2
+    monkeypatch.setenv("VIGIA_PROCESOS", "0")
+    assert api._actualizar_procesos({}) is None
+
+
+def test_migracion_de_esquema_rapida_y_sin_ciclos(tmp_path, capsys):
+    path = tmp_path / "m.db"
+    conn = db.connect(path)
+    db.init_schema(conn)
+    db.upsert_records(conn, [_rec(1, orden="Territorial"), _rec(2, orden="Nacional"), _rec(3, orden="No Definido")])
+    conn.execute("UPDATE contratos SET schema_version = 3, orden_entidad = NULL")
+    # Fila de una versión vieja cuyo raw_json está dañado, y otra cuyo raw_json ya no da el mismo id.
+    conn.execute("UPDATE contratos SET schema_version = 2, raw_json = '{dañado' WHERE id_contrato = 'T-3'")
+    conn.execute("INSERT INTO contratos (id_contrato, raw_json, schema_version, ingested_at) "
+                 "VALUES ('VIEJO', '{\"x\": 1}', 1, '2025-01-01')")
+    conn.commit()
+    assert db.backfill_normalized(conn) == 4  # 2 por SQL + 2 re-normalizados (T-3 y VIEJO), sin ciclo infinito
+    filas = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT id_contrato, orden_entidad, schema_version FROM contratos")}
+    assert filas["T-1"] == ("Territorial", db.SCHEMA_VERSION) and filas["T-2"] == ("Nacional", db.SCHEMA_VERSION)
+    assert filas["T-3"][1] == filas["VIEJO"][1] == db.SCHEMA_VERSION
+    assert "solo se hace una vez" in capsys.readouterr().out
+    assert db.backfill_normalized(conn) == 0
+    conn.close()

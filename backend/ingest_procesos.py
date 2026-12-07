@@ -77,7 +77,7 @@ def get_connection():
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
 
-def ensure_table():
+def ensure_table(silencioso: bool = False):
     with get_connection() as conn:
         conn.execute("""
         CREATE TABLE IF NOT EXISTS procesos (
@@ -102,7 +102,8 @@ def ensure_table():
             if col not in existentes:
                 conn.execute(f"ALTER TABLE procesos ADD COLUMN {col} {typ}")
         conn.commit()
-        print("✅ Tabla 'procesos' lista.")
+        if not silencioso:
+            print("✅ Tabla 'procesos' lista.")
 
 # ---------------------------------------------------------------------------
 # Download from Socrata API
@@ -335,12 +336,17 @@ def _esperar(futuro):
             continue
 
 
-def ingest_contratos(refrescar: bool = False, abrir=None, hilos: int = HILOS) -> dict:
-    """Descarga solo los procesos (con convocatoria pública) de los contratos que ya están en la base."""
-    ensure_table()
+def ingest_contratos(refrescar: bool = False, abrir=None, hilos: int = HILOS,
+                     progreso=None, silencioso: bool = False) -> dict:
+    """Descarga solo los procesos (con convocatoria pública) de los contratos que ya están en la base.
+    progreso(hechos, total) se llama tras cada lote (lo usa el dashboard)."""
+    out = (lambda *a, **k: None) if silencioso else print
+    ensure_table(silencioso)
     ids = pendientes(refrescar)
     lotes = [ids[i:i + LOTE_IDS] for i in range(0, len(ids), LOTE_IDS)]
-    print(f"🌐 {len(ids):,} procesos con convocatoria pública por descargar "
+    if progreso:
+        progreso(0, len(ids))
+    out(f"🌐 {len(ids):,} procesos con convocatoria pública por descargar "
           f"({len(lotes):,} consultas, {max(1, hilos)} a la vez). La contratación directa no se descarga: R15 no la usa.")
     encontrados = fallidos = hechos = 0
     ex = ThreadPoolExecutor(max_workers=max(1, hilos))
@@ -352,13 +358,17 @@ def ingest_contratos(refrescar: bool = False, abrir=None, hilos: int = HILOS) ->
             prefijo = f"  📥 Lote {n:,}/{len(lotes):,} ({hechos:,} de {len(ids):,})..."
             if records is None:
                 fallidos += len(lote)
-                print(f"{prefijo} ❌ {error} — se omite (vuelve a ejecutar el script para reintentarlo)")
+                out(f"{prefijo} ❌ {error} — se omite (vuelve a ejecutar el script para reintentarlo)")
+                if progreso:
+                    progreso(hechos, len(ids))
                 continue
             rows = [r for r in (parse_record(x) for x in records) if r is not None]
             guardar(rows)
             hallados = len({r['proceso_de_compra'] for r in rows} & set(lote))
             encontrados += hallados
-            print(f"{prefijo} ✅ {hallados} encontrados")
+            out(f"{prefijo} ✅ {hallados} encontrados")
+            if progreso:
+                progreso(hechos, len(ids))
     except KeyboardInterrupt:
         print("\n⏹️  Detenido. Lo descargado quedó guardado: vuelve a ejecutar el script para seguir.")
         ex.shutdown(wait=False, cancel_futures=True)
@@ -366,8 +376,9 @@ def ingest_contratos(refrescar: bool = False, abrir=None, hilos: int = HILOS) ->
     ex.shutdown()
     no_publicados = len(ids) - encontrados - fallidos
     if no_publicados > 0:
-        print(f"ℹ️  {no_publicados:,} procesos no aparecen en el dataset de datos.gov.co.")
-    resumen()
+        out(f"ℹ️  {no_publicados:,} procesos no aparecen en el dataset de datos.gov.co.")
+    if not silencioso:
+        resumen()
     return {"pedidos": len(ids), "encontrados": encontrados, "fallidos": fallidos}
 
 
