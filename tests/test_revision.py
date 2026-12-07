@@ -404,7 +404,8 @@ def test_api_revision_documental(client):
 
 def test_api_revision_con_ia_en_segundo_plano(client, fake_ia):
     rev = _subir(client, {"ia": "true"}).json()
-    assert rev["ia_estado"] == "procesando" and rev["ia_estimacion"]["costo_aprox_usd"] > 0
+    # El análisis simulado es instantáneo: puede terminar antes de que la API responda
+    assert rev["ia_estado"] in ("procesando", "listo") and rev["ia_estimacion"]["costo_aprox_usd"] > 0
     for _ in range(50):
         rev = client.get(f"/api/revisiones/{rev['id']}").json()
         if rev["ia_estado"] != "procesando":
