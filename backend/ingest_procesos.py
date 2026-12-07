@@ -7,10 +7,16 @@ This dataset contains licitación window dates (publication vs. closing),
 number of bidders, and process metadata that maps to our contracts via
 the 'proceso_de_compra' field.
 
-Usage:
-    python ingest_procesos.py              # Download and ingest all available processes
-    python ingest_procesos.py --limit 5000 # Only first 5000 records (for testing)
-    python ingest_procesos.py --resume     # Skip records already in DB
+Uso:
+    python ingest_procesos.py                     # Solo los procesos de los contratos de tu base (rápido)
+    python ingest_procesos.py --refrescar         # Igual, pero vuelve a descargar también los que ya tienes
+    python ingest_procesos.py --todo              # TODO el dataset (más de 9 millones de filas: horas)
+    python ingest_procesos.py --todo --limit 5000 # Solo las primeras 5000 filas (pruebas)
+    python ingest_procesos.py --todo --resume     # Reanudar una descarga completa interrumpida
+
+Por defecto se consultan los procesos por lotes de identificadores (id_del_portafolio), así que
+el tiempo depende de cuántos contratos tienes, no del tamaño del dataset. Si se interrumpe, al
+volver a ejecutarlo sigue con los que faltan.
 """
 
 import sqlite3
@@ -34,6 +40,7 @@ DB_PATH = resolve_db_path()  # misma base que la API (respeta SECOP_DB_PATH)
 # Socrata SODA API - SECOP II Processes dataset
 SECOP_PROCESOS_API = "https://www.datos.gov.co/resource/p6dx-8zbt.json"
 PAGE_SIZE = 5000  # Max allowed by Socrata
+LOTE_IDS = 250    # identificadores por consulta (la URL queda por debajo de 8 KB)
 
 FIELD_MAP = {
     # Campo de p6dx-8zbt → columna local (verificado contra /api/views/p6dx-8zbt.json, dic. 2026)
@@ -95,6 +102,26 @@ def ensure_table():
 # ---------------------------------------------------------------------------
 # Download from Socrata API
 # ---------------------------------------------------------------------------
+
+def _abrir(url: str, timeout: int = 120):
+    req = urllib.request.Request(url, headers={'Accept': 'application/json',
+                                               'User-Agent': 'VigiaAnticorrupcion/2.0'})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode('utf-8'))
+
+
+def fetch_por_ids(ids: list, abrir=None) -> list:
+    """Filas del dataset de procesos para una lista de id_del_portafolio (= proceso_de_compra)."""
+    import urllib.parse
+    if not ids:
+        return []
+    lista = ",".join("'" + str(i).replace("'", "''") + "'" for i in ids)
+    params = urllib.parse.urlencode({
+        '$where': f'id_del_portafolio in({lista})',
+        '$limit': 50000,  # un portafolio tiene pocas fases; sobra para LOTE_IDS identificadores
+    })
+    return (abrir or _abrir)(f"{SECOP_PROCESOS_API}?{params}")
+
 
 def fetch_page(offset: int, limit: int) -> list:
     """Fetch one page of records from the Socrata API."""
@@ -221,33 +248,8 @@ def ingest(limit_total=None, resume=False):
         
         rows = [parse_record(r) for r in records]
         rows = [r for r in rows if r is not None]
-        
-        if rows:
-            with get_connection() as conn:
-                # Un portafolio tiene una fila por fase; se conserva la fase adjudicada (o la última).
-                conn.executemany("""
-                    INSERT INTO procesos
-                        (proceso_de_compra, nombre_entidad, departamento, municipio,
-                         modalidad, estado_proceso, cuantia, fecha_publicacion,
-                         fecha_cierre, numero_oferentes, tipo_contrato, codigo_proceso,
-                         visualizaciones, fecha_adjudicacion, adjudicado)
-                    VALUES
-                        (:proceso_de_compra, :nombre_entidad, :departamento, :municipio,
-                         :modalidad, :estado_proceso, :cuantia, :fecha_publicacion,
-                         :fecha_cierre, :numero_oferentes, :tipo_contrato, :codigo_proceso,
-                         :visualizaciones, :fecha_adjudicacion, :adjudicado)
-                    ON CONFLICT(proceso_de_compra) DO UPDATE SET
-                        nombre_entidad=excluded.nombre_entidad, departamento=excluded.departamento,
-                        municipio=excluded.municipio, modalidad=excluded.modalidad,
-                        estado_proceso=excluded.estado_proceso, cuantia=excluded.cuantia,
-                        fecha_publicacion=excluded.fecha_publicacion, fecha_cierre=excluded.fecha_cierre,
-                        numero_oferentes=excluded.numero_oferentes, tipo_contrato=excluded.tipo_contrato,
-                        codigo_proceso=excluded.codigo_proceso, visualizaciones=excluded.visualizaciones,
-                        fecha_adjudicacion=excluded.fecha_adjudicacion, adjudicado=excluded.adjudicado
-                    WHERE excluded.adjudicado >= COALESCE(procesos.adjudicado, 0)
-                """, rows)
-                conn.commit()
-        
+        guardar(rows)
+
         total_inserted += len(records)
         offset += len(records)
         print(f" ✅ +{len(rows)} procesos ({total_inserted:,} total)")
@@ -257,8 +259,90 @@ def ingest(limit_total=None, resume=False):
             break
         
         time.sleep(0.3)  # Small pause between pages
-    
-    # Final stats
+
+    resumen()
+
+
+def guardar(rows: list) -> None:
+    """Inserta o actualiza procesos. Un portafolio tiene una fila por fase: se conserva la
+    fase adjudicada (o la última que llegue si ninguna lo está)."""
+    if not rows:
+        return
+    with get_connection() as conn:
+        conn.executemany("""
+            INSERT INTO procesos
+                (proceso_de_compra, nombre_entidad, departamento, municipio,
+                 modalidad, estado_proceso, cuantia, fecha_publicacion,
+                 fecha_cierre, numero_oferentes, tipo_contrato, codigo_proceso,
+                 visualizaciones, fecha_adjudicacion, adjudicado)
+            VALUES
+                (:proceso_de_compra, :nombre_entidad, :departamento, :municipio,
+                 :modalidad, :estado_proceso, :cuantia, :fecha_publicacion,
+                 :fecha_cierre, :numero_oferentes, :tipo_contrato, :codigo_proceso,
+                 :visualizaciones, :fecha_adjudicacion, :adjudicado)
+            ON CONFLICT(proceso_de_compra) DO UPDATE SET
+                nombre_entidad=excluded.nombre_entidad, departamento=excluded.departamento,
+                municipio=excluded.municipio, modalidad=excluded.modalidad,
+                estado_proceso=excluded.estado_proceso, cuantia=excluded.cuantia,
+                fecha_publicacion=excluded.fecha_publicacion, fecha_cierre=excluded.fecha_cierre,
+                numero_oferentes=excluded.numero_oferentes, tipo_contrato=excluded.tipo_contrato,
+                codigo_proceso=excluded.codigo_proceso, visualizaciones=excluded.visualizaciones,
+                fecha_adjudicacion=excluded.fecha_adjudicacion, adjudicado=excluded.adjudicado
+            WHERE excluded.adjudicado >= COALESCE(procesos.adjudicado, 0)
+        """, rows)
+        conn.commit()
+
+
+def pendientes(refrescar: bool = False) -> list:
+    """Procesos de los contratos locales que faltan (o que se bajaron con la versión vieja,
+    sin la columna 'adjudicado'). Con refrescar=True, todos los de los contratos."""
+    filtro = "" if refrescar else "AND (p.proceso_de_compra IS NULL OR p.adjudicado IS NULL)"
+    with get_connection() as conn:
+        return [r[0] for r in conn.execute(f"""
+            SELECT DISTINCT c.proceso_de_compra
+            FROM contratos c LEFT JOIN procesos p ON p.proceso_de_compra = c.proceso_de_compra
+            WHERE c.proceso_de_compra IS NOT NULL AND c.proceso_de_compra != '' {filtro}
+            ORDER BY c.proceso_de_compra""")]
+
+
+def ingest_contratos(refrescar: bool = False, abrir=None, pausa: float = 0.3) -> dict:
+    """Descarga solo los procesos de los contratos que ya están en la base."""
+    ensure_table()
+    ids = pendientes(refrescar)
+    lotes = (len(ids) + LOTE_IDS - 1) // LOTE_IDS
+    print(f"🌐 {len(ids):,} procesos de tus contratos por descargar ({lotes:,} consultas a datos.gov.co).")
+    encontrados = fallidos = 0
+    for n, i in enumerate(range(0, len(ids), LOTE_IDS), 1):
+        lote = ids[i:i + LOTE_IDS]
+        print(f"  📥 Lote {n:,}/{lotes:,} ({i + len(lote):,} de {len(ids):,})...", end='', flush=True)
+        records = None
+        for intento in range(3):
+            try:
+                records = fetch_por_ids(lote, abrir)
+                break
+            except Exception as e:  # red, cuota o error temporal del portal
+                print(f" ❌ {e}", end='', flush=True)
+                if intento < 2:
+                    time.sleep(5 * (intento + 1))
+        if records is None:
+            fallidos += len(lote)
+            print(" ⏭️  se omite (vuelve a ejecutar el script para reintentarlo)")
+            continue
+        rows = [r for r in (parse_record(x) for x in records) if r is not None]
+        guardar(rows)
+        hallados = len({r['proceso_de_compra'] for r in rows} & set(lote))
+        encontrados += hallados
+        print(f" ✅ {hallados} encontrados")
+        if pausa and n < lotes:
+            time.sleep(pausa)
+    no_publicados = len(ids) - encontrados - fallidos
+    if no_publicados > 0:
+        print(f"ℹ️  {no_publicados:,} contratos no tienen proceso en el dataset (p. ej. algunos de régimen especial).")
+    resumen()
+    return {"pedidos": len(ids), "encontrados": encontrados, "fallidos": fallidos}
+
+
+def resumen():
     with get_connection() as conn:
         final_count = conn.execute("SELECT COUNT(*) FROM procesos").fetchone()[0]
         with_dates = conn.execute(
@@ -282,7 +366,14 @@ def ingest(limit_total=None, resume=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Ingesta de SECOP II Procesos')
-    parser.add_argument('--limit', type=int, default=None, help='Límite de registros a descargar')
-    parser.add_argument('--resume', action='store_true', help='Reanudar ingesta incompleta')
+    parser.add_argument('--todo', action='store_true',
+                        help='Descargar el dataset completo (más de 9 millones de filas; tarda horas)')
+    parser.add_argument('--refrescar', action='store_true',
+                        help='Volver a descargar también los procesos que ya están en la base')
+    parser.add_argument('--limit', type=int, default=None, help='Con --todo: límite de registros a descargar')
+    parser.add_argument('--resume', action='store_true', help='Con --todo: reanudar ingesta incompleta')
     args = parser.parse_args()
-    ingest(limit_total=args.limit, resume=args.resume)
+    if args.todo:
+        ingest(limit_total=args.limit, resume=args.resume)
+    else:
+        ingest_contratos(refrescar=args.refrescar)

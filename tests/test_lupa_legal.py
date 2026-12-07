@@ -268,6 +268,46 @@ def test_ingesta_procesos_usa_la_fecha_de_cierre_real():
     assert r["visualizaciones"] == 23 and r["adjudicado"] == 1 and r["fecha_adjudicacion"] == "2026-11-12"
 
 
+def test_ingesta_procesos_solo_de_los_contratos_locales(tmp_path, monkeypatch):
+    path = tmp_path / "p.db"
+    conn = db.connect(path)
+    db.init_schema(conn)
+    db.upsert_records(conn, [_rec(i, proceso_de_compra=f"CO1.BDOS.{i}") for i in range(1, 6)])
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(ingest_procesos, "DB_PATH", path)
+    monkeypatch.setattr(ingest_procesos, "LOTE_IDS", 2)
+    pedidos = []
+
+    def abrir(url):
+        where = parse_qs(urlparse(url).query)["$where"][0]
+        ids = [x.strip("'") for x in where[where.index("(") + 1:-1].split(",")]
+        pedidos.append(ids)
+        # El proceso 5 no está publicado; el 1 llega con dos fases (se conserva la adjudicada).
+        filas = [{"id_del_portafolio": i, "fecha_de_publicacion_del": "2025-04-01T00:00:00.000",
+                  "fecha_de_recepcion_de": "2025-04-10T00:00:00.000", "proveedores_unicos_con": "3",
+                  "adjudicado": "Si"} for i in ids if i != "CO1.BDOS.5"]
+        if "CO1.BDOS.1" in ids:
+            filas.append({"id_del_portafolio": "CO1.BDOS.1", "fecha_de_publicacion_del": "2025-01-01T00:00:00.000",
+                          "adjudicado": "No"})
+        return filas
+
+    res = ingest_procesos.ingest_contratos(abrir=abrir, pausa=0)
+    assert res == {"pedidos": 5, "encontrados": 4, "fallidos": 0}
+    assert [len(p) for p in pedidos] == [2, 2, 1]  # lotes de LOTE_IDS identificadores, sin el dataset completo
+    conn = db.connect(path)
+    assert tuple(conn.execute("SELECT fecha_cierre, numero_oferentes FROM procesos WHERE proceso_de_compra='CO1.BDOS.1'"
+                              ).fetchone()) == ("2025-04-10", 3)
+    conn.close()
+
+    # Al volver a ejecutarlo solo pide lo que falta; con refrescar vuelve a pedir todo.
+    pedidos.clear()
+    ingest_procesos.ingest_contratos(abrir=abrir, pausa=0)
+    assert pedidos == [["CO1.BDOS.5"]]
+    pedidos.clear()
+    assert ingest_procesos.ingest_contratos(refrescar=True, abrir=abrir, pausa=0)["pedidos"] == 5
+
+
 # ---------------------------------------------------------------------------
 # Expediente en vivo: línea de tiempo y señales
 # ---------------------------------------------------------------------------

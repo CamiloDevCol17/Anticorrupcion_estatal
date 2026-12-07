@@ -336,8 +336,10 @@ python main.py --departamento "Antioquia"
 ### 4. (Opcional) Ingesta de procesos y enriquecimiento RUES
 
 ```bash
-# Descargar procesos de licitación (habilita regla R15)
+# Descargar los procesos de licitación de tus contratos (habilita regla R15).
+# Solo pide los que faltan, por lotes: ~500 contratos en unos segundos. Si se interrumpe, se vuelve a ejecutar.
 python backend/ingest_procesos.py
+# --refrescar vuelve a pedir también los que ya tienes; --todo baja el dataset completo (más de 9 millones de filas, horas)
 
 # Enriquecer proveedores con datos de Cámara de Comercio (habilita regla R14)
 python backend/enrich_rues.py
@@ -346,7 +348,7 @@ python backend/enrich_rues.py
 python backend/registros.py            # --forzar para descargar aunque la copia sea reciente
 ```
 
-> Si ya tenías procesos descargados con una versión anterior, vuelve a ejecutar `python backend/ingest_procesos.py`: antes se leían mal la fecha de cierre y el número de oferentes, y R15 casi no se activaba. La columna nueva `orden_entidad` (nacional/territorial, usada por R23) se completa sola al iniciar la API.
+> Si ya tenías procesos descargados con una versión anterior, vuelve a ejecutar `python backend/ingest_procesos.py` (vuelve a pedir solo los procesos guardados con la versión vieja): antes se leían mal la fecha de cierre y el número de oferentes, y R15 casi no se activaba. La columna nueva `orden_entidad` (nacional/territorial, usada por R23) se completa sola al iniciar la API.
 
 ### 5. Levantar la API y el dashboard
 
