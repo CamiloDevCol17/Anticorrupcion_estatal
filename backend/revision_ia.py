@@ -27,6 +27,7 @@ import importlib.util
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -134,6 +135,21 @@ falsos positivos, ponlas en pistas_descartadas con el motivo.
 - Ordena los hallazgos de mayor a menor severidad. Responde en español."""
 
 
+def _dir_config_anthropic() -> Path:
+    """Carpeta donde «ant auth login» guarda la sesión (la misma que usa la librería anthropic)."""
+    if os.environ.get("ANTHROPIC_CONFIG_DIR"):
+        return Path(os.environ["ANTHROPIC_CONFIG_DIR"])
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        return (Path(appdata) if appdata else Path.home() / "AppData" / "Roaming") / "Anthropic"
+    return Path.home() / ".config" / "anthropic"
+
+
+def _sesion_ant() -> bool:
+    d = _dir_config_anthropic()
+    return any(d.glob("credentials/*.json")) or any(d.glob("configs/*.json"))
+
+
 def estado() -> dict[str, Any]:
     """Si la IA está disponible y por qué no, para mostrarlo en la interfaz."""
     precio = PRECIOS.get(MODELO)
@@ -144,7 +160,7 @@ def estado() -> dict[str, Any]:
     if importlib.util.find_spec("anthropic") is None:
         return {**base, "disponible": False, "motivo": "Falta instalar la librería: python -m pip install anthropic"}
     con_credencial = any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE")) or \
-        (Path.home() / ".config" / "anthropic").exists()
+        _sesion_ant()
     if not con_credencial:
         return {**base, "disponible": False,
                 "motivo": "Falta la credencial de Claude: inicia sesión con «ant auth login» o define la variable ANTHROPIC_API_KEY y reinicia el servidor."}

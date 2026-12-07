@@ -236,11 +236,31 @@ def test_ia_errores_claros(fake_ia, monkeypatch):
 
 
 def test_ia_estado_sin_credencial(monkeypatch, tmp_path):
-    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "VIGIA_IA"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     e = revision_ia.estado()
     assert not e["disponible"] and "ANTHROPIC_API_KEY" in e["motivo"]
+    # Una carpeta vacía no es una sesión iniciada
+    (tmp_path / ".config" / "anthropic").mkdir(parents=True)
+    assert not revision_ia.estado()["disponible"]
+
+
+def test_ia_estado_con_sesion_ant_en_windows(monkeypatch, tmp_path):
+    """«ant auth login» en Windows guarda la sesión en %APPDATA%\\Anthropic, no en ~/.config."""
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "VIGIA_IA"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(revision_ia.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert not revision_ia.estado()["disponible"]
+    cred = tmp_path / "Roaming" / "Anthropic" / "credentials"
+    cred.mkdir(parents=True)
+    (cred / "default.json").write_text("{}", encoding="utf-8")
+    assert revision_ia.estado()["disponible"]
+    # ANTHROPIC_CONFIG_DIR tiene prioridad, igual que en la librería
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "otra"))
+    assert not revision_ia.estado()["disponible"]
 
 
 # ---------------------------------------------------------------------------
