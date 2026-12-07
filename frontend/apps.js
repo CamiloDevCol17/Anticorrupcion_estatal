@@ -5,7 +5,7 @@
 // detalle de hallazgos, importación de archivos y sincronización con progreso.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "4"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "5"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -589,7 +589,17 @@ function hallazgoHtml(h) {
     .slice(0, 4)
     .map(
       (e) =>
-        `<blockquote class="cita"><span class="cita__src">${escapeHtml(e.documento)}${e.pagina && e.pagina !== "s/p" ? ` · pág. ${escapeHtml(e.pagina)}` : ""}</span>${escapeHtml(e.fragmento || e.cita || "")}</blockquote>`
+        `<blockquote class="cita"><span class="cita__src">${escapeHtml(e.documento)}${e.pagina && e.pagina !== "s/p" ? ` · pág. ${escapeHtml(e.pagina)}` : ""}${
+          e.verificada === true
+            ? ` <span class="cita__ok">✓ comprobada en el documento</span>`
+            : e.verificada === null
+              ? ` <span class="caso__meta">· documento escaneado: compruébala a ojo</span>`
+              : ""
+        }</span>${escapeHtml(e.fragmento || e.cita || "")}${
+          e.verificada === false
+            ? `<span class="cita__warn">⚠ No encontré esta cita textual en el documento. Verifícala antes de usarla; no se incluirá en las peticiones.</span>`
+            : ""
+        }</blockquote>`
     )
     .join("");
   return `
@@ -602,29 +612,78 @@ function hallazgoHtml(h) {
     </div>`;
 }
 
+// Análisis con el plan de Claude del usuario (claude.ai): sin API ni costo adicional.
+function manualHtml(rev) {
+  const docs = (rev.documentos || []).map((d, i) => ({ ...d, i }));
+  const adjuntos = docs.filter((d) => d.adjuntar);
+  const tokens = 3000 + Math.round(docs.filter((d) => !d.adjuntar).reduce((a, d) => a + (d.caracteres || 0), 0) / 3.2);
+  const grande = tokens > 150000;
+  return `
+    <div class="ia-manual">
+      <p><strong>Gratis con tu plan de Claude (Pro, Max…)</strong>: sin clave de API ni pagos adicionales.</p>
+      <ol class="ruta__detalle">
+        <li><a class="btn btn--small" href="${API_BASE}/api/revisiones/${rev.id}/paquete.md" download>Descargar expediente para Claude</a>
+          <span class="caso__meta">(~${Math.max(1, Math.round(tokens / 1000))} mil tokens)</span>
+          ${grande ? `<span class="cita__warn">Es muy grande para una sola conversación de claude.ai. Haz otra revisión solo con los documentos clave: estudios previos, pliego, evaluación, contrato e informes de supervisión.</span>` : ""}</li>
+        ${
+          adjuntos.length
+            ? `<li>Descarga también los escaneados (no tienen texto; Claude los lee como imagen): ${adjuntos
+                .map((d) => `<a href="${API_BASE}/api/revisiones/${rev.id}/archivos/${d.i}" download>${escapeHtml(truncate(d.nombre, 40))}</a>`)
+                .join(", ")}</li>`
+            : ""
+        }
+        <li>Abre <a href="https://claude.ai/new" target="_blank" rel="noopener">claude.ai</a>, adjunta ${adjuntos.length ? "esos archivos" : "ese archivo"} y escribe: <em>«Analiza este expediente siguiendo las instrucciones del archivo»</em>.</li>
+        <li>Copia la respuesta completa de Claude, pégala aquí y guarda. Vigía comprueba cada cita contra los documentos.</li>
+      </ol>
+      <form class="ia-manual__form" data-ia-manual="${rev.id}">
+        <textarea name="texto" rows="5" placeholder='Pega aquí la respuesta de Claude: { "resumen": … }' required></textarea>
+        <div><button class="btn btn--small btn--primary" type="submit">Guardar análisis</button> <span class="caso__meta" data-ia-manual-msg></span></div>
+      </form>
+    </div>`;
+}
+
 function iaHtml(rev) {
   const e = rev.ia_estado;
-  if (e === "no_solicitada" && state.iaEstado && !state.iaEstado.disponible) {
-    return `<div class="ia-box"><p class="ruta__detalle">Con IA, Vigía lee todo el expediente (incluidos escaneos), contrasta los documentos entre sí y confirma o descarta estas pistas. Para activarlo: ${escapeHtml(state.iaEstado.motivo || "")}</p></div>`;
-  }
+  const apiOk = state.iaEstado && state.iaEstado.disponible;
   if (e === "no_solicitada") {
-    return `<div class="ia-box"><p class="ruta__detalle">¿Quieres una lectura más profunda? La IA lee todo el expediente (incluidos escaneos), contrasta los documentos entre sí y confirma o descarta estas pistas.</p>
-      <button class="btn btn--small btn--primary" data-ia-run="${rev.id}">Analizar a fondo con IA</button> <span class="caso__meta" data-ia-costo></span></div>`;
+    return `<div class="ia-box"><p class="ruta__detalle">¿Quieres una lectura más profunda? Claude lee todo el expediente (incluidos escaneos), contrasta los documentos entre sí y confirma o descarta estas pistas.</p>
+      ${manualHtml(rev)}
+      ${
+        apiOk
+          ? `<p class="ruta__detalle">O, de forma automática con la API de Anthropic (de pago): <button class="btn btn--small" data-ia-run="${rev.id}">Analizar con la API</button></p>`
+          : `<p class="caso__meta">Opción automática con la API de Anthropic (de pago, aparte de tu plan): ${escapeHtml((state.iaEstado && state.iaEstado.motivo) || "no activada")}</p>`
+      }</div>`;
   }
   if (e === "procesando") {
     return `<div class="ia-box"><p><span class="spinner"></span> La IA está leyendo los documentos… puede tardar unos minutos. Puedes cerrar esta ventana: el resultado queda guardado.</p></div>`;
   }
   if (e === "no_disponible" || e === "error") {
-    return `<div class="ia-box ia-box--error"><p>${e === "error" ? "El análisis con IA falló" : "El análisis con IA no está activado"}: ${escapeHtml(rev.ia_error || "")}</p>
-      ${e === "error" ? `<button class="btn btn--small" data-ia-run="${rev.id}">Reintentar</button>` : ""}</div>`;
+    return `<div class="ia-box ia-box--error"><p>${e === "error" ? "El análisis con la API falló" : "El análisis con la API no está activado"}: ${escapeHtml(rev.ia_error || "")}</p>
+      ${e === "error" && apiOk ? `<button class="btn btn--small" data-ia-run="${rev.id}">Reintentar</button>` : ""}</div>
+      ${manualHtml(rev)}`;
   }
   const ia = rev.ia || {};
+  const cv = ia.citas_verificadas || {};
+  const costo = rev.ia_costo_usd > 0 ? ` · costo US$${rev.ia_costo_usd.toFixed(2)}` : " · sin costo adicional";
+  const nf = cv.no_encontradas || 0;
+  const ns = cv.sin_comprobar || 0;
+  const citas = cv.total
+    ? `<p class="ruta__detalle">Citas comprobadas automáticamente en los documentos: <strong>${cv.encontradas} de ${cv.total}</strong>.${
+        nf
+          ? `<span class="cita__warn">⚠ ${nf === 1 ? "1 cita no se encontró textualmente: no se usará" : `${nf} citas no se encontraron textualmente: no se usarán`} en las peticiones.</span>`
+          : ""
+      }${ns ? `<br>${ns === 1 ? "1 cita viene de un documento escaneado: compruébala a ojo." : `${ns} citas vienen de documentos escaneados: compruébalas a ojo.`}` : ""}</p>`
+    : "";
+  // Los hallazgos sin ninguna cita comprobable van al final
+  const sinSoporte = (h) => (h.evidencia || []).length > 0 && h.evidencia.every((x) => x.verificada === false);
+  const hallazgosIA = [...(ia.hallazgos || [])].sort((a, b) => sinSoporte(a) - sinSoporte(b));
   return `
     <div class="ia-box ia-box--ok">
       <p><span class="nivel nivel--${escapeHtml(ia.nivel_preocupacion)}">${escapeHtml(NIVEL_LABEL[ia.nivel_preocupacion] || ia.nivel_preocupacion)}</span>
-        <span class="caso__meta"> · análisis con IA (${escapeHtml(rev.ia_modelo || "")}) · costo US$${(rev.ia_costo_usd || 0).toFixed(2)}</span></p>
+        <span class="caso__meta"> · análisis con IA (${escapeHtml(rev.ia_modelo || "")})${costo}</span></p>
+      ${citas}
       <p class="caso__resumen">${escapeHtml(ia.resumen || "")}</p>
-      ${(ia.hallazgos || []).map(hallazgoHtml).join("") || `<p class="ruta__detalle">La IA no encontró irregularidades sustentadas en los documentos.</p>`}
+      ${hallazgosIA.map(hallazgoHtml).join("") || `<p class="ruta__detalle">La IA no encontró irregularidades sustentadas en los documentos.</p>`}
       ${
         (ia.pistas_descartadas || []).length
           ? `<details><summary class="caso__meta">Pistas automáticas que la IA descartó (${ia.pistas_descartadas.length})</summary>${ia.pistas_descartadas
@@ -637,6 +696,7 @@ function iaHtml(rev) {
           ? `<p class="ruta__detalle"><strong>Preguntas para la petición:</strong></p><ul class="ruta__detalle">${ia.preguntas_peticion.map((q) => `<li>${escapeHtml(q)}</li>`).join("")}</ul>`
           : ""
       }
+      <details><summary class="caso__meta">Reemplazar por otro análisis hecho en claude.ai</summary>${manualHtml(rev)}</details>
     </div>`;
 }
 
@@ -702,7 +762,11 @@ async function openRevision(idContrato, caseId) {
         <span>Arrastra aquí los archivos o haz clic para elegirlos (PDF, Word, Excel, ZIP). <span id="rev-files-count"></span></span>
       </label>
       <label class="rev-check"><input type="checkbox" id="rev-secop" ${c.urlproceso || c.proceso_de_compra ? "" : "disabled"} /> Intentar traerlos de SECOP II automáticamente (experimental: SECOP puede pedir captcha; si falla, súbelos tú).</label>
-      <label class="rev-check"><input type="checkbox" id="rev-ia" ${ia.disponible ? "" : "disabled"} /> 2. Además, análisis profundo con IA. ${ia.disponible ? precio : `<span class="caso__meta">No disponible: ${escapeHtml(ia.motivo || "")}</span>`}</label>
+      ${
+        ia.disponible
+          ? `<label class="rev-check"><input type="checkbox" id="rev-ia" /> 2. Además, análisis profundo con la API de Anthropic (de pago). ${precio}</label>`
+          : `<p class="ruta__detalle"><input type="checkbox" id="rev-ia" hidden disabled />2. Después de la revisión automática podrás hacer el análisis profundo <strong>gratis con tu plan de Claude</strong> en claude.ai: te aparecen los pasos abajo.</p>`
+      }
       <button class="btn btn--primary" type="submit">Revisar documentos</button>
       <span class="caso__meta" id="rev-msg"></span>
     </form>
@@ -774,6 +838,24 @@ function pollRevision(rid) {
     }
   };
   state.pollTimer = setTimeout(tick, 3000);
+}
+
+async function guardarIAManual(form) {
+  const rid = form.dataset.iaManual;
+  const msg = form.querySelector("[data-ia-manual-msg]");
+  const btn = form.querySelector("button[type=submit]");
+  btn.disabled = true;
+  msg.textContent = "Comprobando las citas…";
+  try {
+    const rev = await apiSend("POST", `/api/revisiones/${rid}/ia-manual`, { texto: form.elements.texto.value });
+    const cont = document.getElementById("rev-result");
+    const panel = document.querySelector(`[data-ia-panel="${rid}"]`);
+    if (cont && cont.contains(form)) cont.innerHTML = revisionHtml(rev);
+    else if (panel) panel.innerHTML = iaHtml(rev);
+  } catch (err) {
+    msg.textContent = err.message;
+    btn.disabled = false;
+  }
 }
 
 async function verRevision(rid) {
@@ -1281,6 +1363,9 @@ function wireEvents() {
     } else if (e.target.matches("[data-seg-form]")) {
       e.preventDefault();
       guardarSeguimiento(e.target);
+    } else if (e.target.matches("[data-ia-manual]")) {
+      e.preventDefault();
+      guardarIAManual(e.target);
     }
   });
   ["dragover", "drop"].forEach((ev) =>

@@ -443,7 +443,10 @@ def informe_revision(contrato: dict[str, Any], rev: dict[str, Any]) -> bytes:
             d.p(f"{i}. {h['titulo']} (severidad {h['severidad']}, etapa {h['etapa']})", bold=True, after=60)
             d.p(h["descripcion"], after=60)
             for e in h.get("evidencia", [])[:4]:
-                d.p("• " + _cita({"documento": e["documento"], "pagina": e.get("pagina"), "fragmento": e["cita"]}, 400), indent=360, after=40, size=20)
+                marca = {True: " [cita comprobada en el documento]",
+                         False: " [ATENCIÓN: esta cita no se encontró textualmente en el documento; verifíquela antes de usarla]"}
+                d.p("• " + _cita({"documento": e["documento"], "pagina": e.get("pagina"), "fragmento": e["cita"]}, 400)
+                    + marca.get(e.get("verificada"), ""), indent=360, after=40, size=20)
             if h.get("norma"):
                 d.p(f"Norma relacionada: {h['norma']}", size=20, after=40)
             if h.get("pregunta"):
@@ -470,8 +473,12 @@ def informe_revision(contrato: dict[str, Any], rev: dict[str, Any]) -> bytes:
             [[x["nombre"][:70], x.get("tipo_nombre") or "", str(x.get("paginas") or ""),
               "Sí" if x.get("legible") else (x.get("nota") or "No")[:80]] for x in rev.get("documentos", [])],
             [3600, 2600, 700, 2100])
-    if rev.get("ia_modelo"):
-        d.p(f"Análisis con IA realizado con el modelo {rev['ia_modelo']}.", size=18)
+    if ia and rev.get("ia_modelo"):
+        cv = ia.get("citas_verificadas") or {}
+        d.p(f"Análisis con IA realizado con {rev['ia_modelo']}."
+            + (f" De {cv['total']} citas, {cv['encontradas']} se comprobaron automáticamente en los documentos"
+               + (f" y {cv['no_encontradas']} no se encontraron textualmente" if cv.get("no_encontradas") else "") + "."
+               if cv.get("total") else ""), size=18)
     d.p("Este informe se generó automáticamente a partir de los documentos suministrados. Los hallazgos son indicios que "
         "ameritan verificación y no constituyen acusación contra ninguna persona. Verifique cada cita en el documento original.", size=18)
     return d.to_bytes()

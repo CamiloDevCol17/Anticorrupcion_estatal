@@ -27,8 +27,12 @@ import importlib.util
 import json
 import logging
 import os
+import re
+import sys
 from pathlib import Path
 from typing import Any
+
+from revision import norm
 
 log = logging.getLogger("vigia.ia")
 
@@ -134,6 +138,21 @@ falsos positivos, ponlas en pistas_descartadas con el motivo.
 - Ordena los hallazgos de mayor a menor severidad. Responde en español."""
 
 
+def _dir_config_anthropic() -> Path:
+    """Carpeta donde «ant auth login» guarda la sesión (la misma que usa la librería anthropic)."""
+    if os.environ.get("ANTHROPIC_CONFIG_DIR"):
+        return Path(os.environ["ANTHROPIC_CONFIG_DIR"])
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        return (Path(appdata) if appdata else Path.home() / "AppData" / "Roaming") / "Anthropic"
+    return Path.home() / ".config" / "anthropic"
+
+
+def _sesion_ant() -> bool:
+    d = _dir_config_anthropic()
+    return any(d.glob("credentials/*.json")) or any(d.glob("configs/*.json"))
+
+
 def estado() -> dict[str, Any]:
     """Si la IA está disponible y por qué no, para mostrarlo en la interfaz."""
     precio = PRECIOS.get(MODELO)
@@ -144,7 +163,7 @@ def estado() -> dict[str, Any]:
     if importlib.util.find_spec("anthropic") is None:
         return {**base, "disponible": False, "motivo": "Falta instalar la librería: python -m pip install anthropic"}
     con_credencial = any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE")) or \
-        (Path.home() / ".config" / "anthropic").exists()
+        _sesion_ant()
     if not con_credencial:
         return {**base, "disponible": False,
                 "motivo": "Falta la credencial de Claude: inicia sesión con «ant auth login» o define la variable ANTHROPIC_API_KEY y reinicia el servidor."}
@@ -174,16 +193,23 @@ def estimar(docs: list[dict[str, Any]]) -> dict[str, Any]:
     return {"tokens_aprox": tokens, "costo_aprox_usd": round(costo, 2), "excede_tope": tokens > MAX_INPUT_TOKENS}
 
 
-def _contenido(contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    ficha = {k: contrato.get(k) for k in (
+def _ficha(contrato: dict[str, Any]) -> str:
+    return json.dumps({k: contrato.get(k) for k in (
         "id_contrato", "nombre_entidad", "proveedor_adjudicado", "documento_proveedor", "valor_del_contrato", "valor_pagado",
         "fecha_de_firma", "fecha_inicio", "fecha_fin", "modalidad_de_contratacion", "tipo_de_contrato", "objeto_del_contrato",
-        "proceso_de_compra", "departamento", "municipio")}
-    pistas_txt = [{"codigo": h["codigo"], "titulo": h["titulo"], "detalle": h["detalle"]} for h in pistas]
+        "proceso_de_compra", "departamento", "municipio")}, ensure_ascii=False, indent=1)
+
+
+def _pistas(pistas: list[dict[str, Any]]) -> str:
+    return json.dumps([{"codigo": h["codigo"], "titulo": h["titulo"], "detalle": h["detalle"]} for h in pistas],
+                      ensure_ascii=False, indent=1)
+
+
+def _contenido(contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]]) -> list[dict[str, Any]]:
     bloques: list[dict[str, Any]] = [{
         "type": "text",
-        "text": "Datos del contrato según SECOP II:\n" + json.dumps(ficha, ensure_ascii=False, indent=1)
-                + "\n\nPistas del revisor automático (verifícalas):\n" + json.dumps(pistas_txt, ensure_ascii=False, indent=1)
+        "text": "Datos del contrato según SECOP II:\n" + _ficha(contrato)
+                + "\n\nPistas del revisor automático (verifícalas):\n" + _pistas(pistas)
                 + f"\n\nSiguen {len(docs)} documento(s) del expediente.",
     }]
     for i, d in enumerate(docs, 1):
@@ -273,4 +299,224 @@ def revisar(contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[d
     data["_uso"] = {"modelo": modelo_usado, "costo_usd": costo, "tokens_entrada": msg.usage.input_tokens,
                     "tokens_salida": msg.usage.output_tokens,
                     "tokens_cache": getattr(msg.usage, "cache_read_input_tokens", 0) or 0}
+    return data
+
+
+# ---------------------------------------------------------------------------
+# Análisis con el plan de Claude del usuario (claude.ai), sin API ni costo extra
+# ---------------------------------------------------------------------------
+
+MODELO_MANUAL = "Claude en claude.ai, con tu plan"
+# Por encima de esto, el expediente probablemente no cabe en una sola conversación de claude.ai.
+TOKENS_MAX_CONVERSACION = int(os.environ.get("VIGIA_PAQUETE_MAX_TOKENS", "150000"))
+_ETAPAS = set(SCHEMA["properties"]["hallazgos"]["items"]["properties"]["etapa"]["enum"])
+_SEVERIDAD = {"alta": "alta", "alto": "alta", "critica": "alta", "critico": "alta", "grave": "alta",
+              "media": "media", "medio": "media", "moderada": "media", "moderado": "media",
+              "baja": "baja", "bajo": "baja", "leve": "baja"}
+_NIVEL = {"bajo": "bajo", "baja": "bajo", "medio": "medio", "media": "medio", "alto": "alto", "alta": "alto",
+          "critico": "critico", "critica": "critico"}
+_ORDEN_SEV = {"alta": 0, "media": 1, "baja": 2}
+
+_EJEMPLO_RESPUESTA = """{
+  "resumen": "Qué encontraste, en 3 a 5 frases sencillas.",
+  "nivel_preocupacion": "bajo | medio | alto | critico",
+  "hallazgos": [
+    {
+      "titulo": "Título corto del posible problema",
+      "severidad": "alta | media | baja",
+      "etapa": "planeacion | seleccion | contratacion | ejecucion | liquidacion | documental",
+      "descripcion": "Explicación de 2 a 4 frases para alguien sin formación jurídica ni técnica.",
+      "evidencia": [
+        {"documento": "nombre EXACTO del archivo, como aparece en <documento nombre=...>", "pagina": "3", "cita": "texto copiado literalmente del documento"}
+      ],
+      "norma": "Norma que se habría desconocido",
+      "pregunta": "Pregunta concreta para hacerle a la entidad en un derecho de petición"
+    }
+  ],
+  "pistas_descartadas": [{"codigo": "CÓDIGO de la pista automática", "motivo": "Por qué es un falso positivo"}],
+  "documentos_faltantes": ["Documento que debería estar en el expediente y no está"],
+  "preguntas_peticion": ["Pregunta concreta sobre documentos o datos"]
+}"""
+
+
+def tokens_paquete(docs: list[dict[str, Any]]) -> int:
+    """Tamaño aproximado del texto que va en el archivo (los escaneos se adjuntan aparte)."""
+    return 3000 + sum(int(len(_texto_documento(i, d)) / CHARS_POR_TOKEN) for i, d in enumerate(docs, 1) if d.get("paginas") and not d.get("binario"))
+
+
+def paquete_manual(contrato: dict[str, Any], docs: list[dict[str, Any]], pistas: list[dict[str, Any]]) -> str:
+    """Archivo de texto con las instrucciones, los datos y los documentos, para subirlo a claude.ai.
+
+    El usuario lo adjunta en una conversación con su plan de Claude (Pro, Max…), copia la respuesta y la
+    pega de vuelta en Vigía (ver leer_respuesta). Así el análisis profundo no requiere la API de pago."""
+    escaneados = [d for d in docs if d.get("binario")]
+    con_texto = [(i, d) for i, d in enumerate(docs, 1) if d.get("paginas") and not d.get("binario")]
+    partes = [
+        f"# Expediente del contrato {contrato.get('id_contrato')} — revisión para control ciudadano",
+        "",
+        "> Para la persona: sube este archivo a una conversación nueva en https://claude.ai"
+        + (" junto con los documentos escaneados que se listan abajo" if escaneados else "")
+        + " y escribe: «Analiza este expediente siguiendo las instrucciones del archivo». Luego copia la respuesta completa"
+        " y pégala en Vigía.",
+        "",
+        "## Instrucciones para Claude",
+        "",
+        SYSTEM,
+        "",
+        "## Formato obligatorio de tu respuesta",
+        "",
+        "Lee todo antes de responder. Responde ÚNICAMENTE con un bloque de código JSON (```json … ```), sin texto antes ni"
+        " después, con exactamente esta estructura (los textos de ejemplo indican qué va en cada campo):",
+        "",
+        "```json",
+        _EJEMPLO_RESPUESTA,
+        "```",
+        "",
+        "- Copia las citas letra por letra: Vigía comprueba automáticamente que cada cita exista en el documento y marca"
+        " como no verificadas las que no encuentre.",
+        "- Usa en «documento» el nombre exacto del archivo.",
+        "- Si la respuesta va a ser muy larga, prioriza los hallazgos de severidad alta y media.",
+        "",
+        "## Datos del contrato según SECOP II",
+        "",
+        "```json",
+        _ficha(contrato),
+        "```",
+        "",
+        "## Pistas del revisor automático (verifícalas)",
+        "",
+        "```json",
+        _pistas(pistas),
+        "```",
+        "",
+    ]
+    if escaneados:
+        partes += ["## Documentos escaneados (vienen adjuntos aparte en esta misma conversación)", "",
+                   "Léelos también: no tienen texto digital y por eso no están copiados abajo.", ""]
+        partes += [f"- {d['nombre']}" for d in escaneados]
+        partes.append("")
+    partes += [f"## Texto de los documentos del expediente ({len(con_texto)})", ""]
+    partes += [_texto_documento(i, d) + "\n" for i, d in con_texto]
+    partes += ["## Fin del expediente", "", "Recuerda: responde solo con el bloque JSON descrito en «Formato obligatorio de tu respuesta»."]
+    return "\n".join(partes)
+
+
+def _s(x: Any) -> str:
+    return x.strip() if isinstance(x, str) else ("" if x is None else str(x).strip())
+
+
+def _sin_tildes(x: Any) -> str:
+    return norm(_s(x)).strip()
+
+
+def _extraer_json(texto: str) -> Any:
+    bloques = [b.strip() for b in re.findall(r"```(?:json|JSON)?\s*(.*?)```", texto, re.S)]
+    candidatos = sorted((b for b in bloques if b.startswith("{")), key=len, reverse=True)
+    if "{" in texto:
+        candidatos.append(texto[texto.find("{"): texto.rfind("}") + 1])
+    for c in candidatos:
+        try:
+            return json.loads(c)
+        except json.JSONDecodeError:
+            continue
+    raise RevisionIAError(
+        "No encontré un JSON válido en lo que pegaste. Copia la respuesta completa de Claude, desde la primera «{» hasta la"
+        " última «}». Si la respuesta quedó cortada, escríbele a Claude: «Repite el JSON completo, sin texto adicional».")
+
+
+def leer_respuesta(texto: str) -> dict[str, Any]:
+    """Valida y normaliza la respuesta que el usuario pega desde claude.ai (mismo formato que SCHEMA)."""
+    texto = (texto or "").strip()
+    if not texto:
+        raise RevisionIAError("Pega la respuesta de Claude.")
+    raw = _extraer_json(texto)
+    if not isinstance(raw, dict) or not ({"resumen", "hallazgos"} & set(raw)):
+        raise RevisionIAError("Lo que pegaste no parece la respuesta al expediente: faltan «resumen» y «hallazgos».")
+    if not isinstance(raw.get("hallazgos", []), list):
+        raise RevisionIAError("«hallazgos» debe ser una lista.")
+
+    hallazgos = []
+    for h in raw.get("hallazgos") or []:
+        if not isinstance(h, dict) or not _s(h.get("titulo")):
+            continue
+        evidencia = []
+        for e in h.get("evidencia") or []:
+            if not isinstance(e, dict):
+                continue
+            cita = _s(e.get("cita") or e.get("fragmento") or e.get("texto"))
+            doc = _s(e.get("documento"))
+            if cita or doc:
+                evidencia.append({"documento": doc, "pagina": _s(e.get("pagina")) or "s/p", "cita": cita})
+        etapa = _sin_tildes(h.get("etapa"))
+        hallazgos.append({
+            "titulo": _s(h.get("titulo")),
+            "severidad": _SEVERIDAD.get(_sin_tildes(h.get("severidad")), "media"),
+            "etapa": etapa if etapa in _ETAPAS else "documental",
+            "descripcion": _s(h.get("descripcion") or h.get("detalle")),
+            "evidencia": evidencia,
+            "norma": _s(h.get("norma")),
+            "pregunta": _s(h.get("pregunta")),
+        })
+    hallazgos.sort(key=lambda h: _ORDEN_SEV[h["severidad"]])
+    nivel = _NIVEL.get(_sin_tildes(raw.get("nivel_preocupacion")))
+    if not nivel:
+        sevs = {h["severidad"] for h in hallazgos}
+        nivel = "alto" if "alta" in sevs else "medio" if "media" in sevs else "bajo"
+
+    def lista(k: str) -> list[str]:
+        v = raw.get(k) or []
+        return [_s(x) for x in v if _s(x)] if isinstance(v, list) else []
+
+    return {
+        "resumen": _s(raw.get("resumen")) or "Análisis hecho en claude.ai.",
+        "nivel_preocupacion": nivel,
+        "hallazgos": hallazgos,
+        "pistas_descartadas": [{"codigo": _s(p.get("codigo")), "motivo": _s(p.get("motivo"))}
+                               for p in raw.get("pistas_descartadas") or [] if isinstance(p, dict) and _s(p.get("motivo"))],
+        "documentos_faltantes": lista("documentos_faltantes"),
+        "preguntas_peticion": lista("preguntas_peticion"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Verificación de citas: que lo que la IA dice citar exista en los documentos
+# ---------------------------------------------------------------------------
+
+def _clave(s: str) -> str:
+    return re.sub(r"[^0-9a-z]+", " ", norm(s or "")).strip()
+
+
+def _verificar(e: dict[str, Any], textos: list[tuple[str, str, list[str], bool]]) -> bool | None:
+    """True: la cita está en el documento (corrige nombre y página). False: no está. None: no se puede comprobar."""
+    trozos = [t for t in (_clave(x) for x in re.split(r"\.\.\.|…|\[\s*\.*\s*\]", e.get("cita") or "")) if len(t) >= 8]
+    if not trozos:
+        return None
+    nombre = _clave(e.get("documento") or "")
+    por_nombre = [t for t in textos if nombre and (nombre == t[1] or nombre in t[1] or t[1] in nombre)]
+    for doc, _, paginas, escaneado in por_nombre + [t for t in textos if t not in por_nombre]:
+        if escaneado or not paginas:
+            continue
+        completo = " ".join(paginas)
+        if all(t in completo for t in trozos):
+            e["documento"] = doc
+            if len(paginas) > 1:
+                pag = next((n for n, p in enumerate(paginas, 1) if trozos[0] in p), None)
+                if pag:
+                    e["pagina"] = str(pag)
+            return True
+    if any(t[3] for t in por_nombre) or (not por_nombre and any(t[3] for t in textos)):
+        return None  # citado de un escaneo: solo se puede comprobar a ojo
+    return False
+
+
+def verificar_citas(data: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Marca cada evidencia con verificada True/False/None y deja un conteo en data['citas_verificadas']."""
+    textos = [(d["nombre"], _clave(d["nombre"]), [_clave(p) for p in d.get("paginas") or []], bool(d.get("binario"))) for d in docs]
+    conteo = {"total": 0, "encontradas": 0, "no_encontradas": 0, "sin_comprobar": 0}
+    for h in data.get("hallazgos") or []:
+        for e in h.get("evidencia") or []:
+            e["verificada"] = _verificar(e, textos)
+            conteo["total"] += 1
+            conteo[{True: "encontradas", False: "no_encontradas", None: "sin_comprobar"}[e["verificada"]]] += 1
+    data["citas_verificadas"] = conteo
     return data

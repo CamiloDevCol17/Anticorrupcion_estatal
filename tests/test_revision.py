@@ -236,11 +236,105 @@ def test_ia_errores_claros(fake_ia, monkeypatch):
 
 
 def test_ia_estado_sin_credencial(monkeypatch, tmp_path):
-    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "VIGIA_IA"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     e = revision_ia.estado()
     assert not e["disponible"] and "ANTHROPIC_API_KEY" in e["motivo"]
+    # Una carpeta vacía no es una sesión iniciada
+    (tmp_path / ".config" / "anthropic").mkdir(parents=True)
+    assert not revision_ia.estado()["disponible"]
+
+
+def test_ia_estado_con_sesion_ant_en_windows(monkeypatch, tmp_path):
+    """«ant auth login» en Windows guarda la sesión en %APPDATA%\\Anthropic, no en ~/.config."""
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "VIGIA_IA"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(revision_ia.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert not revision_ia.estado()["disponible"]
+    cred = tmp_path / "Roaming" / "Anthropic" / "credentials"
+    cred.mkdir(parents=True)
+    (cred / "default.json").write_text("{}", encoding="utf-8")
+    assert revision_ia.estado()["disponible"]
+    # ANTHROPIC_CONFIG_DIR tiene prioridad, igual que en la librería
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "otra"))
+    assert not revision_ia.estado()["disponible"]
+
+
+# ---------------------------------------------------------------------------
+# Análisis con el plan de Claude del usuario (claude.ai), sin API
+# ---------------------------------------------------------------------------
+
+def _respuesta_pegada() -> str:
+    resp = {
+        "resumen": "Hay sobrecosto y requisitos restrictivos.",
+        "nivel_preocupacion": "Crítico",
+        "hallazgos": [
+            {"titulo": "Requisitos hechos a la medida", "severidad": "Media", "etapa": "Selección",
+             "descripcion": "Se exige experiencia desproporcionada.",
+             # Cita con puntos suspensivos y página equivocada: debe encontrarse y corregirse a la página 2
+             "evidencia": [{"documento": "estudios_previos.pdf", "pagina": "1",
+                            "cita": "Requisitos habilitantes: experiencia minima de 12 anos … Indice de liquidez mayor o igual a 5"}],
+             "norma": "Ley 1150 de 2007, art. 5", "pregunta": "¿Qué estudio justificó 12 años de experiencia?"},
+            {"titulo": "Cláusula inventada", "severidad": "alta", "etapa": "contratacion",
+             "descripcion": "Esto no está en los documentos.",
+             "evidencia": [{"documento": "contrato.docx", "pagina": "s/p", "cita": "El contratista recibirá un bono de éxito del 30 por ciento"}],
+             "norma": "", "pregunta": ""},
+            {"titulo": "Adjudicación por encima del presupuesto", "severidad": "ALTA", "etapa": "seleccion",
+             "descripcion": "El contrato supera el presupuesto oficial.",
+             "evidencia": [{"documento": "Estudios previos", "pagina": "", "cita": "Presupuesto oficial: $ 100.000.000 incluido IVA."},
+                           {"documento": "escaneo_poliza.pdf", "pagina": "1", "cita": "Póliza de cumplimiento expedida el 10 de marzo"}],
+             "norma": "Ley 80 de 1993, art. 25", "pregunta": "¿Por qué se adjudicó por encima del presupuesto?"},
+        ],
+        "pistas_descartadas": [{"codigo": "CONTRATISTA_NO_COINCIDE", "motivo": "Es la misma empresa."}],
+        "documentos_faltantes": ["Análisis del sector", ""],
+        "preguntas_peticion": ["¿Quién aprobó el presupuesto?"],
+    }
+    return "¡Claro! Este es mi análisis:\n\n```json\n" + json.dumps(resp, ensure_ascii=False, indent=2) + "\n```\n\nEspero que te sirva."
+
+
+def test_paquete_para_claude_ai():
+    docs, res = _analizar(expediente_irregular())
+    txt = revision_ia.paquete_manual(dict(CONTRATO), docs, res["hallazgos"])
+    assert "Formato obligatorio de tu respuesta" in txt and '"nivel_preocupacion"' in txt
+    assert "[Página 2]" in txt and "Presupuesto oficial: $ 100.000.000" in txt and "PRESUPUESTO_SUPERADO" in txt
+    # El escaneo no tiene texto: se pide adjuntarlo aparte, no se copia como documento
+    assert "- escaneo_poliza.pdf" in txt and 'nombre="escaneo_poliza.pdf"' not in txt
+    assert revision_ia.tokens_paquete(docs) > 3000
+
+
+def test_respuesta_pegada_y_verificacion_de_citas():
+    docs, _ = _analizar(expediente_irregular())
+    data = revision_ia.leer_respuesta(_respuesta_pegada())
+    assert data["nivel_preocupacion"] == "critico" and data["documentos_faltantes"] == ["Análisis del sector"]
+    assert [h["severidad"] for h in data["hallazgos"]] == ["alta", "alta", "media"]  # normalizado y ordenado
+    assert data["hallazgos"][2]["etapa"] == "seleccion"
+    revision_ia.verificar_citas(data, docs)
+    por_titulo = {h["titulo"]: h for h in data["hallazgos"]}
+    restrictivo = por_titulo["Requisitos hechos a la medida"]["evidencia"][0]
+    assert restrictivo["verificada"] is True and restrictivo["pagina"] == "2"
+    assert por_titulo["Cláusula inventada"]["evidencia"][0]["verificada"] is False
+    presupuesto, poliza = por_titulo["Adjudicación por encima del presupuesto"]["evidencia"]
+    assert presupuesto["verificada"] is True and presupuesto["documento"] == "estudios_previos.pdf"
+    assert poliza["verificada"] is None  # viene de un escaneo: no se puede comprobar automáticamente
+    assert data["citas_verificadas"] == {"total": 4, "encontradas": 2, "no_encontradas": 1, "sin_comprobar": 1}
+    # Lo que no se pudo sustentar no pasa a las peticiones
+    finales = revision.hallazgos_finales({"ia_estado": "listo", "ia": data, "hallazgos": []})
+    assert [h["titulo"] for h in finales] == ["Adjudicación por encima del presupuesto", "Requisitos hechos a la medida"]
+
+
+def test_respuesta_pegada_invalida():
+    with pytest.raises(revision_ia.RevisionIAError, match="Pega"):
+        revision_ia.leer_respuesta("   ")
+    with pytest.raises(revision_ia.RevisionIAError, match="JSON válido"):
+        revision_ia.leer_respuesta("Lo siento, no puedo ayudar con eso.")
+    with pytest.raises(revision_ia.RevisionIAError, match="no parece"):
+        revision_ia.leer_respuesta('{"nombre": "otra cosa"}')
+    # Sin bloque de código y con nivel ausente: se toma el JSON y se deduce el nivel
+    data = revision_ia.leer_respuesta('Respuesta: {"resumen": "ok", "hallazgos": [{"titulo": "X", "severidad": "baja"}]}')
+    assert data["nivel_preocupacion"] == "bajo" and data["hallazgos"][0]["etapa"] == "documental"
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +404,8 @@ def test_api_revision_documental(client):
 
 def test_api_revision_con_ia_en_segundo_plano(client, fake_ia):
     rev = _subir(client, {"ia": "true"}).json()
-    assert rev["ia_estado"] == "procesando" and rev["ia_estimacion"]["costo_aprox_usd"] > 0
+    # El análisis simulado es instantáneo: puede terminar antes de que la API responda
+    assert rev["ia_estado"] in ("procesando", "listo") and rev["ia_estimacion"]["costo_aprox_usd"] > 0
     for _ in range(50):
         rev = client.get(f"/api/revisiones/{rev['id']}").json()
         if rev["ia_estado"] != "procesando":
@@ -332,6 +427,36 @@ def test_api_ia_no_disponible(client, monkeypatch, tmp_path):
     rev = _subir(client, {"ia": "true"}).json()
     assert rev["ia_estado"] == "no_disponible" and rev["ia_error"]
     assert client.post(f"/api/revisiones/{rev['id']}/ia").status_code == 400
+
+
+def test_api_analisis_con_plan_de_claude(client):
+    """Descargar el expediente, pegar la respuesta de claude.ai y que entre (sin citas inventadas) a la petición."""
+    caso = client.get("/api/casos", params={"estado": "todos", "limit": 4}).json()[3]
+    idc = caso["contratos_ids"][0]
+    files = [("archivos", (n, d, "application/octet-stream")) for n, d in expediente_irregular()]
+    rev = client.post(f"/api/contratos/{idc}/revision", files=files).json()
+    rid = rev["id"]
+    paquete = client.get(f"/api/revisiones/{rid}/paquete.md")
+    assert paquete.status_code == 200 and "attachment" in paquete.headers["content-disposition"]
+    assert "Presupuesto oficial" in paquete.text and "Formato obligatorio" in paquete.text
+    escaneo = next(i for i, d in enumerate(rev["documentos"]) if d["adjuntar"])
+    original = client.get(f"/api/revisiones/{rid}/archivos/{escaneo}")
+    assert original.status_code == 200 and original.content.startswith(b"%PDF")
+    assert client.get(f"/api/revisiones/{rid}/archivos/0").status_code == 404  # los PDF con texto ya van en el paquete
+
+    assert client.post(f"/api/revisiones/{rid}/ia-manual", json={"texto": "no sé"}).status_code == 400
+    r = client.post(f"/api/revisiones/{rid}/ia-manual", json={"texto": _respuesta_pegada()})
+    assert r.status_code == 200, r.text
+    rev = r.json()
+    assert rev["ia_estado"] == "listo" and rev["ia_modelo"] == revision_ia.MODELO_MANUAL and rev["ia_costo_usd"] == 0
+    assert rev["ia"]["citas_verificadas"]["no_encontradas"] == 1
+
+    informe = zipfile.ZipFile(io.BytesIO(client.get(f"/api/revisiones/{rid}/informe.docx").content)).read("word/document.xml").decode()
+    assert "cita comprobada en el documento" in informe and "no se encontró textualmente" in informe
+
+    doc = client.post(f"/api/casos/{caso['id']}/documento", json={"tipo": "peticion_entidad"})
+    xml = zipfile.ZipFile(io.BytesIO(doc.content)).read("word/document.xml").decode()
+    assert "Requisitos hechos a la medida" in xml and "Cláusula inventada" not in xml and "bono de éxito" not in xml
 
 
 def test_seguimiento_y_descartar(client):

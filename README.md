@@ -148,14 +148,25 @@ Verificaciones automáticas (sin costo, sin internet):
 | Contratista que no coincide | NIT registrado vs. el que aparece en el contrato |
 | Documentos faltantes | Lo que debería existir según la modalidad (estudios previos, CDP, evaluación, informes…) |
 
-**Análisis profundo con IA (opcional).** Si configuras una credencial de Claude, la IA lee el expediente completo, **incluidos los escaneos**, contrasta los documentos entre sí, confirma o descarta las pistas automáticas y redacta los hallazgos con citas y preguntas. Corre en segundo plano y el resultado queda guardado. Para activarla, en la terminal donde levantas el servidor:
+**Análisis profundo con IA (opcional).** Claude lee el expediente completo, **incluidos los escaneos**, contrasta los documentos entre sí, confirma o descarta las pistas automáticas y redacta los hallazgos con citas y preguntas. Hay dos formas:
 
-```powershell
-ant auth login                         # inicia sesión en tu cuenta de la consola de Claude, o bien:
-$env:ANTHROPIC_API_KEY="tu-clave"      # (setx ANTHROPIC_API_KEY "tu-clave" para dejarla fija)
-```
+1. **Gratis con tu plan de Claude (Pro, Max…), en claude.ai.** Después de la revisión automática, en el recuadro «Gratis con tu plan de Claude»:
+   1. **Descargar expediente para Claude**: un archivo `.md` con las instrucciones, los datos del contrato, las pistas y el texto de todos los documentos página por página (más los escaneados, que se descargan aparte).
+   2. Abre [claude.ai](https://claude.ai/new), adjunta esos archivos y escribe *«Analiza este expediente siguiendo las instrucciones del archivo»*.
+   3. Copia la respuesta completa, pégala en Vigía y pulsa **Guardar análisis**.
 
-Costo orientativo con el modelo por defecto (`claude-opus-5-5`, US$4 por millón de tokens leídos y US$20 por millón escritos): un expediente de ~150 páginas cuesta del orden de **US$0,40–1**. La pantalla muestra el estimado antes y el costo real después. Repetir el análisis del mismo expediente reutiliza la caché y cuesta menos. Puedes cambiar el modelo con `VIGIA_IA_MODELO` y el tope por revisión con `VIGIA_IA_MAX_TOKENS`.
+   No necesita clave de API ni tiene costo adicional (consume el uso normal de tu plan). Un expediente de más de ~150 mil tokens puede no caber en una conversación: la pantalla lo advierte, y conviene revisar solo los documentos clave.
+
+2. **Automático con la API de Anthropic (de pago, aparte de los planes de claude.ai).** Corre en segundo plano y el resultado queda guardado. En la terminal donde levantas el servidor:
+
+   ```powershell
+   ant auth login                         # inicia sesión en la consola de Claude (platform.claude.com), o bien:
+   $env:ANTHROPIC_API_KEY="tu-clave"      # (setx ANTHROPIC_API_KEY "tu-clave" para dejarla fija)
+   ```
+
+   Costo orientativo con el modelo por defecto (`claude-opus-5-5`, US$4 por millón de tokens leídos y US$20 por millón escritos): un expediente de ~150 páginas cuesta del orden de **US$0,40–1**. La pantalla muestra el estimado antes y el costo real después. Puedes cambiar el modelo con `VIGIA_IA_MODELO` y el tope por revisión con `VIGIA_IA_MAX_TOKENS`.
+
+**Vigía comprueba cada cita de la IA** (por las dos vías) contra el texto de los documentos: marca ✓ las que encuentra (y corrige la página), ⚠ las que no aparecen textualmente, y avisa cuáles vienen de escaneos y hay que comprobar a ojo. **Las citas no encontradas no pasan a las peticiones**, y un hallazgo sin ninguna cita comprobable tampoco.
 
 **Los hallazgos entran solos en tus documentos**: la petición a la entidad y las solicitudes a los órganos de control incluyen lo encontrado en la revisión documental (con sus citas) y las preguntas y documentos faltantes. También puedes descargar el **informe de revisión en Word** para anexarlo.
 
@@ -164,7 +175,8 @@ Costo orientativo con el modelo por defecto (`claude-opus-5-5`, US$4 por millón
 ```bash
 python revisar.py CO1.PCCNTR.123456 descargas/*.pdf        # un contrato
 python revisar.py --carpeta expedientes                     # una subcarpeta por contrato (nombre = ID)
-python revisar.py CO1.PCCNTR.123456 --secop --ia            # traer de SECOP II y analizar con IA
+python revisar.py CO1.PCCNTR.123456 --secop --ia            # traer de SECOP II y analizar con la API (de pago)
+python revisar.py --carpeta expedientes --paquete           # dejar cada expediente listo para claude.ai (gratis con tu plan)
 ```
 
 > La descarga automática desde SECOP II es **experimental**: SECOP puede pedir captcha o cambiar su página. Si falla, la pantalla lo dice y basta con subir los archivos descargados a mano. Las verificaciones automáticas buscan indicios en el texto: confirma cada cita en el documento original antes de usarla.
@@ -202,7 +214,7 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_INITIAL_DAYS` | Días a descargar con base vacía | `30` |
 | `VIGIA_RULES_CONFIG` | JSON de calibración de reglas | — |
 | `VIGIA_DISABLE_BACKGROUND` | `1` desactiva tareas en segundo plano | — |
-| `ANTHROPIC_API_KEY` | Activa el análisis de documentos con IA (o usa `ant auth login`) | — |
+| `ANTHROPIC_API_KEY` | Activa el análisis automático con la API de Anthropic, de pago (o usa `ant auth login`). No hace falta para analizar en claude.ai con tu plan | — |
 | `VIGIA_IA_MODELO` | Modelo de IA para la revisión documental | `claude-opus-5-5` |
 | `VIGIA_IA_ESFUERZO` | Profundidad del análisis (`low`…`max`) | `high` |
 | `VIGIA_IA_MAX_TOKENS` | Tope de tokens de entrada por revisión | `400000` |
@@ -344,6 +356,8 @@ Cambios de calibración frente a la versión anterior (menos falsos positivos): 
 | GET | `/api/revisiones/{id}` · `/api/contratos/{id}/revisiones` | Resultado de una revisión · historial del contrato |
 | POST | `/api/revisiones/{id}/ia` | Lanza o repite el análisis con IA sobre los documentos guardados |
 | GET | `/api/revisiones/{id}/informe.docx` | Informe de la revisión en Word |
+| GET | `/api/revisiones/{id}/paquete.md` · `/api/revisiones/{id}/archivos/{n}` | Expediente para analizar en claude.ai · documento escaneado original |
+| POST | `/api/revisiones/{id}/ia-manual` | Guarda la respuesta pegada desde claude.ai (valida el JSON y comprueba las citas) |
 | GET | `/api/ia/estado` | Si la IA está disponible, modelo y precio |
 | GET | `/api/departamentos` | Lista de departamentos |
 | GET | `/api/municipios` | Lista de municipios (filtrable por depto) |

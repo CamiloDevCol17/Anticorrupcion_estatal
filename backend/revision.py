@@ -743,7 +743,7 @@ def analizar(contrato: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, 
 def resumen_documento(d: dict[str, Any]) -> dict[str, Any]:
     return {"nombre": d["nombre"], "tipo": d.get("tipo"), "tipo_nombre": d.get("tipo_nombre"), "paginas": len(d.get("paginas") or []),
             "caracteres": sum(len(p) for p in d.get("paginas") or []), "legible": bool(d.get("legible")), "nota": d.get("nota"),
-            "bytes": d.get("bytes")}
+            "bytes": d.get("bytes"), "adjuntar": bool(d.get("binario"))}
 
 
 def _shingles(s: str, k: int = 5) -> set[int]:
@@ -816,6 +816,13 @@ def cargar_documentos(conn: sqlite3.Connection, rid: int) -> list[dict[str, Any]
     return docs
 
 
+def archivo(conn: sqlite3.Connection, rid: int, indice: int) -> tuple[str, str | None, bytes] | None:
+    """Archivo original guardado (escaneos e imágenes), para adjuntarlo en claude.ai."""
+    r = conn.execute("SELECT nombre, media_type, binario FROM revision_textos WHERE revision_id = ? AND indice = ?",
+                     (rid, indice)).fetchone()
+    return (r["nombre"], r["media_type"], r["binario"]) if r and r["binario"] is not None else None
+
+
 def actualizar_ia(conn: sqlite3.Connection, rid: int, estado: str, data: dict[str, Any] | None = None,
                   error: str | None = None, modelo: str | None = None, costo: float | None = None) -> None:
     conn.execute(
@@ -866,8 +873,14 @@ def hallazgos_finales(rev: dict[str, Any]) -> list[dict[str, Any]]:
     if rev.get("ia_estado") == "listo" and ia:
         out = []
         for h in ia.get("hallazgos", []):
+            evidencia = h.get("evidencia") or []
+            # Las citas que no aparecen en los documentos no van a una petición; si ninguna aparece, el hallazgo tampoco.
+            buenas = [e for e in evidencia if e.get("verificada") is not False]
+            if evidencia and not buenas:
+                continue
             out.append({"titulo": h["titulo"], "severidad": h["severidad"], "detalle": h["descripcion"], "norma": h.get("norma", ""),
                         "pregunta": h.get("pregunta", ""), "origen": "ia",
-                        "evidencia": [{"documento": e["documento"], "pagina": e.get("pagina"), "fragmento": e["cita"]} for e in h.get("evidencia", [])]})
+                        "evidencia": [{"documento": e["documento"], "pagina": e.get("pagina"), "fragmento": e["cita"],
+                                       "verificada": e.get("verificada")} for e in buenas]})
         return out
     return [h for h in rev.get("hallazgos", []) if h["severidad"] in ("alta", "media") and h["codigo"] != "DOCUMENTOS_NO_LEIDOS"]
