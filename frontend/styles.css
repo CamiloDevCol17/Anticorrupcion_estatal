@@ -642,3 +642,46 @@ td.empty {
 /* Row highlight for risky contracts */
 tr.row--alto { background: rgba(199, 125, 60, 0.05); }
 tr.row--critico { background: rgba(179, 63, 50, 0.07); }
+
+/* ===================== AÑADIDOS: cola de revisión, rankings ===================== */
+.risk-badge--sin_alertas {
+  background: transparent;
+  color: var(--slate);
+  border: 1px solid var(--line-dark);
+  cursor: default;
+}
+.folio__sub {
+  margin: 4px 0 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--rust);
+}
+.panel__tools { display: flex; align-items: center; gap: 10px; }
+.panel__hint { font-size: 11px; color: var(--slate); font-family: var(--font-mono); }
+.panel__note { margin: 0; padding: 8px 16px; font-size: 12px; color: var(--slate); }
+.btn--small { padding: 4px 10px; font-size: 11px; text-decoration: none; display: inline-block; }
+table.compact tbody td { padding: 7px 10px; font-size: 12px; }
+table.compact td.reasons { color: var(--slate); max-width: 380px; }
+tr.is-clickable { cursor: pointer; }
+.rule-chip {
+  display: inline-block;
+  margin: 0 4px 3px 0;
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  border: 1px solid var(--line-dark);
+  color: var(--slate);
+  white-space: nowrap;
+}
+.btn-alerts {
+  background: none;
+  border: 1px solid var(--line-dark);
+  color: var(--slate);
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.btn-alerts:hover { color: var(--gold); border-color: var(--gold); }
+.modal { max-width: 720px; }
+.modal__ctx { font-size: 12px; color: var(--slate); margin: 0 0 14px; }
+.dossier__head { gap: 12px; }

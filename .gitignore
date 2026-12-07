@@ -35,3 +35,6 @@ desktop.ini
 # Logs
 *.log
 
+
+# Reportes generados por analizar.py
+reportes/
