@@ -36,6 +36,9 @@ desktop.ini
 *.log
 
 
+# Datos de la versión pública (se descargan o se generan)
+/datos/
+
 # Reportes generados por analizar.py
 reportes/
 

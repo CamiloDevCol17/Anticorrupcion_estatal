@@ -19,13 +19,17 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import quote
 
 BACKEND_DIR = Path(__file__).resolve().parent
 ROOT_DIR = BACKEND_DIR.parent
 
 # Versión del esquema normalizado. Si cambia, los contratos existentes se
 # re-normalizan automáticamente desde raw_json al arrancar.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
+
+# Versión pública (la que se abre en internet): la base viene preparada y nadie puede cambiarla. Ver publico.py.
+SOLO_LECTURA = os.environ.get("VIGIA_PUBLICO") == "1"
 
 
 def resolve_db_path() -> Path:
@@ -39,12 +43,62 @@ def resolve_db_path() -> Path:
 
 
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
+    if SOLO_LECTURA:
+        # immutable: SQLite no revisa bloqueos ni cambios. El archivo nunca se modifica: cuando hay datos nuevos se reemplaza entero.
+        conn = sqlite3.connect(f"file:{quote(str(db_path or resolve_db_path()))}?mode=ro&immutable=1", uri=True, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA mmap_size=1073741824")
+        conn.create_function("vigia_norm", 1, _sin_tildes, deterministic=True)
+        return conn
     conn = sqlite3.connect(str(db_path or resolve_db_path()), timeout=60, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=60000")
     conn.execute("PRAGMA synchronous=NORMAL")
+    conn.create_function("vigia_norm", 1, _sin_tildes, deterministic=True)
     return conn
+
+
+_TILDES = [(a, b) for a, b in zip("áéíóúüñàèìòùâêîôûäëïöãõç", "aeiouunaeiouaeiouaeioaoc")]
+
+
+def _sin_tildes(texto: Any) -> str:
+    """«Alimentación ESCOLAR» → «alimentacion escolar» (para buscar sin importar tildes ni mayúsculas)."""
+    if texto is None:
+        return ""
+    s = str(texto).lower()
+    if not s.isascii():
+        for con, sin in _TILDES:  # varios replace() son más rápidos que recorrer letra por letra
+            s = s.replace(con, sin)
+    return s
+
+
+def filtro_texto(campos: Iterable[str], texto: str) -> tuple[str, list[str]]:
+    """Condición SQL «alguno de estos campos contiene el texto», sin importar tildes ni mayúsculas.
+
+    SQLite no ignora las tildes. Primero filtra con un comodín donde podría ir una letra con tilde (rápido) y solo a lo que
+    pasa le quita las tildes para comprobarlo.
+    """
+    limpio = " ".join(_sin_tildes(texto).split())
+    escapado = re.sub(r"([\\%_])", r"\\\1", limpio)
+    comodin = re.sub(r"[aeioun]", "_", escapado)
+    conds, params = [], []
+    for campo in campos:
+        conds.append(f"({campo} LIKE ? ESCAPE '\\' AND vigia_norm({campo}) LIKE ? ESCAPE '\\')")
+        params += [f"%{comodin}%", f"%{escapado}%"]
+    return f"({' OR '.join(conds)})", params
+
+
+def filtro_fts(texto: str) -> str | None:
+    """«Alimentación escolar» → «"alimentacion"* AND "escolar"*» para los índices de búsqueda de la versión pública.
+
+    Las palabras que tienen todos los contratos («de», «para»…) no se buscan, y las de una o dos letras solo valen completas."""
+    palabras = [w for w in re.findall(r"[a-z0-9]+", _sin_tildes(texto)) if w not in _PALABRAS_VACIAS]
+    return " AND ".join(f'"{w}"*' if len(w) > 2 else f'"{w}"' for w in palabras[:12]) or None
+
+
+_PALABRAS_VACIAS = frozenset("a al con de del e el en la las lo los o para por que se sin su sus un una y".split())
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +126,12 @@ NORMALIZED_COLUMNS: dict[str, str] = {
     "domicilio_representante": "TEXT",
     "justificacion_modalidad": "TEXT",
     "origen_recursos": "TEXT",
+    "orden_entidad": "TEXT",
+    "supervisor_doc": "TEXT",
+    "supervisor_nombre": "TEXT",
+    "ordenador_doc": "TEXT",
+    "ordenador_nombre": "TEXT",
+    "liquidado": "INTEGER",
     "schema_version": "INTEGER",
 }
 
@@ -94,6 +154,7 @@ INDEXES = {
     "idx_prov_key": "proveedor_key",
     "idx_entidad_prov": "nombre_entidad, proveedor_key",
     "idx_entidad_rep": "nombre_entidad, representante_legal_id",
+    "idx_supervisor": "supervisor_doc, nit_entidad",
 }
 
 
@@ -135,32 +196,87 @@ def init_schema(conn: sqlite3.Connection) -> None:
     backfill_normalized(conn)
 
 
+def _sql_nulos(expr: str) -> str:
+    """Equivalente en SQL de clean_str() para un texto: None si está vacío o es «no definido», etc."""
+    nulos = ", ".join("'" + n.replace("'", "''") + "'" for n in sorted(_NULLS))
+    return f"(CASE WHEN trim({expr}) = '' OR lower(trim({expr})) IN ({nulos}) THEN NULL ELSE trim({expr}) END)"
+
+
+def _sql_documento(campo: str) -> str:
+    """Equivalente en SQL de clean_documento() para los signos que usa SECOP en los documentos."""
+    expr = f"json_extract(raw_json, '$.{campo}')"
+    limpio = _sql_nulos(expr)
+    for signo in (".", "-", " ", ",", "/", "_"):
+        limpio = f"replace({limpio}, '{signo}', '')"
+    return f"NULLIF({limpio}, '')"
+
+
+# Migraciones que solo agregan columnas que salen directo de raw_json: se hacen con un UPDATE en SQL
+# (segundos) en lugar de re-normalizar cada contrato en Python (minutos con cientos de miles).
+def _migraciones_sql() -> dict[int, str]:
+    return {
+        # 3 → 4: orden de la entidad (nacional / territorial), usado por R23.
+        3: "orden_entidad = " + _sql_nulos(
+            "COALESCE(NULLIF(json_extract(raw_json, '$.orden'), ''), json_extract(raw_json, '$.orden_entidad'))"),
+        # 4 → 5: supervisor, ordenador del gasto y liquidación, usados por R25, R26 y las fichas.
+        4: ", ".join((
+            "supervisor_doc = " + _sql_documento("n_mero_de_documento_supervisor"),
+            "supervisor_nombre = " + _sql_nulos("json_extract(raw_json, '$.nombre_supervisor')"),
+            "ordenador_doc = " + _sql_documento("n_mero_de_documento_ordenador_del_gasto"),
+            "ordenador_nombre = " + _sql_nulos("json_extract(raw_json, '$.nombre_ordenador_del_gasto')"),
+            "liquidado = CASE lower(trim(json_extract(raw_json, '$.liquidaci_n'))) "
+            "WHEN 'si' THEN 1 WHEN 'sí' THEN 1 WHEN 'no' THEN 0 END",
+        )),
+    }
+
+
 def backfill_normalized(conn: sqlite3.Connection, chunk: int = 5000) -> int:
-    """Re-normaliza contratos ingeridos con una versión anterior del esquema."""
+    """Re-normaliza contratos ingeridos con una versión anterior del esquema (una sola vez por versión)."""
+    pendientes = conn.execute(
+        "SELECT COUNT(*) FROM contratos WHERE schema_version IS NULL OR schema_version < ?", (SCHEMA_VERSION,)
+    ).fetchone()[0]
+    if not pendientes:
+        return 0
+    print(f"🔧 Actualizando la base de datos a la versión {SCHEMA_VERSION}: {pendientes:,} contratos "
+          "(solo se hace una vez)…", flush=True)
     total = 0
+    # Camino rápido: versiones cuya diferencia es una columna que se lee de raw_json con SQL.
+    migraciones = _migraciones_sql()
+    for version in range(min(migraciones), SCHEMA_VERSION):
+        if version not in migraciones:
+            break
+        try:
+            cur = conn.execute(
+                f"UPDATE contratos SET {migraciones[version]}, schema_version = ? "
+                "WHERE schema_version = ? AND json_valid(raw_json)", (version + 1, version))
+        except sqlite3.OperationalError:  # SQLite sin funciones JSON: se usa el camino general
+            break
+        conn.commit()
+        if version + 1 == SCHEMA_VERSION:  # las que vienen de más atrás pasan por varios pasos: se cuentan una vez
+            total += cur.rowcount
+    # Camino general: re-normalizar desde raw_json lo que quede.
     while True:
         rows = conn.execute(
-            "SELECT raw_json FROM contratos WHERE schema_version IS NULL OR schema_version < ? LIMIT ?",
+            "SELECT rowid, raw_json FROM contratos WHERE schema_version IS NULL OR schema_version < ? LIMIT ?",
             (SCHEMA_VERSION, chunk),
         ).fetchall()
         if not rows:
             break
         records = []
-        for (raw,) in rows:
+        for _rowid, raw in rows:
             try:
                 records.append(json.loads(raw))
             except (TypeError, json.JSONDecodeError):
                 continue
-        if not records:
-            # raw_json corrupto: marcar para no iterar infinitamente
-            conn.execute(
-                "UPDATE contratos SET schema_version = ? WHERE schema_version IS NULL OR schema_version < ?",
-                (SCHEMA_VERSION, SCHEMA_VERSION),
-            )
-            break
         upsert_records(conn, records, keep_ingested_at=True)
+        # Marcar las filas leídas aunque su raw_json esté dañado o ya no produzca el mismo id:
+        # así el ciclo nunca vuelve a leer las mismas filas.
+        conn.executemany("UPDATE contratos SET schema_version = ? WHERE rowid = ?",
+                         [(SCHEMA_VERSION, r[0]) for r in rows])
         conn.commit()
-        total += len(records)
+        total += len(rows)
+        print(f"   {min(total, pendientes):,} de {pendientes:,}…", flush=True)
+    print("✅ Base de datos actualizada.", flush=True)
     return total
 
 
@@ -328,6 +444,12 @@ def normalize_record(record: dict[str, Any]) -> dict[str, Any]:
         "domicilio_representante": clean_str(record.get("domicilio_representante_legal")),
         "justificacion_modalidad": clean_str(_first(record, "justificacion_modalidad_de", "justificacion_modalidad_de_contratacion")),
         "origen_recursos": clean_str(record.get("origen_de_los_recursos")),
+        "orden_entidad": clean_str(_first(record, "orden", "orden_entidad")),
+        "supervisor_doc": clean_documento(record.get("n_mero_de_documento_supervisor")),
+        "supervisor_nombre": clean_str(record.get("nombre_supervisor")),
+        "ordenador_doc": clean_documento(record.get("n_mero_de_documento_ordenador_del_gasto")),
+        "ordenador_nombre": clean_str(record.get("nombre_ordenador_del_gasto")),
+        "liquidado": {"si": 1, "sí": 1, "no": 0}.get(str(record.get("liquidaci_n") or "").strip().lower()),
         "schema_version": SCHEMA_VERSION,
     }
 
@@ -343,15 +465,18 @@ _UPSERT_SQL = f"""
 
 
 def upsert_records(
-    conn: sqlite3.Connection, records: Iterable[dict[str, Any]], keep_ingested_at: bool = False
+    conn: sqlite3.Connection, records: Iterable[dict[str, Any]], keep_ingested_at: bool = False,
+    crudo: Iterable[str] | None = None,
 ) -> int:
+    """Inserta o actualiza contratos. `crudo`: si se indica, del registro original solo se guardan esos campos."""
     now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
     rows = []
     for rec in records:
         row = normalize_record(rec)
         if not row["id_contrato"]:
             continue
-        row["raw_json"] = json.dumps(rec, ensure_ascii=False)
+        original = rec if crudo is None else {k: rec[k] for k in crudo if rec.get(k)}
+        row["raw_json"] = json.dumps(original, ensure_ascii=False)
         row["ingested_at"] = now
         rows.append(row)
     if rows:

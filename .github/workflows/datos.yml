@@ -1,0 +1,65 @@
+# Prepara cada día los datos de la versión pública de Vigía y los deja en la publicación «datos-publicos».
+# El servidor (Render) los descarga de ahí: no guarda contraseñas ni consulta SECOP II en masa.
+name: Datos públicos
+
+on:
+  schedule:
+    - cron: "17 9 * * *" # 4:17 a. m. en Colombia
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["backend/**", ".github/workflows/datos.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: datos-publicos
+  cancel-in-progress: false
+
+env:
+  PUBLICACION: datos-publicos
+
+jobs:
+  preparar:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }} # opcional
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r backend/requirements.txt
+
+      - name: Descargar SECOP II, analizar y quitar datos personales
+        env:
+          SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }} # opcional
+        run: |
+          python backend/publicar.py --salida datos --minimo 500000 \
+            --anterior "https://github.com/${GITHUB_REPOSITORY}/releases/download/${PUBLICACION}/version.json"
+
+      # Primero la base y al final version.json: así nadie ve anunciada una base que todavía no está.
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          nuevo=$(python -c "import json; print(json.load(open('datos/version.json'))['archivo'])")
+          gh release view "$PUBLICACION" >/dev/null 2>&1 || gh release create "$PUBLICACION" --latest=false --title "Datos de la versión pública" \
+            --notes "Base de contratos de SECOP II que usa la página pública de Vigía. Se renueva sola cada día y no incluye cédulas ni direcciones de personas."
+          gh release upload "$PUBLICACION" "datos/$nuevo" --clobber
+          gh release upload "$PUBLICACION" datos/version.json --clobber
+          # Se conserva la anterior por si alguien la está descargando en este momento.
+          gh release view "$PUBLICACION" --json assets --jq '[.assets[] | select(.name | startswith("vigia-"))] | sort_by(.name) | .[:-2] | .[].name' |
+            while read -r viejo; do gh release delete-asset "$PUBLICACION" "$viejo" --yes; done
+          cat datos/version.json >> "$GITHUB_STEP_SUMMARY"
+
+      # En el plan gratis el servidor se duerme y despierta con los datos del día en que se publicó: luego trae los nuevos solo, pero tarda.
+      # Con esta dirección (Render → Settings → Deploy Hook) guardada como secreto, despierta siempre con los de hoy.
+      - name: Renovar el servidor
+        if: env.RENDER_DEPLOY_HOOK != ''
+        run: curl -fsS -X POST "$RENDER_DEPLOY_HOOK" > /dev/null

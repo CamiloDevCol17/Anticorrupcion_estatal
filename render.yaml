@@ -1,9 +1,21 @@
+# Vigía en internet. Con el botón «Deploy to Render» del README se crea todo con estos valores.
+# Los contratos los prepara cada día GitHub (.github/workflows/datos.yml); aquí solo se descargan.
 services:
   - type: web
     name: vigia-anticorrupcion
     runtime: python
-    buildCommand: pip install -r backend/requirements.txt
-    startCommand: cd backend && uvicorn api:app --host 0.0.0.0 --port $PORT
+    plan: free # con «0.5c-512mb» (7 dólares al mes) la página no se duerme
+    region: virginia
+    buildCommand: pip install -r backend/requirements-publico.txt && (cd backend && python publicar.py --bajar || echo "Los datos se descargarán al encender")
+    startCommand: cd backend && uvicorn api:app --host 0.0.0.0 --port $PORT --no-access-log --timeout-keep-alive 120 --no-server-header
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
+      - key: VIGIA_PUBLICO
+        value: "1"
+      - key: SECOP_DB_PATH
+        value: /opt/render/project/src/datos/publica.db
+      - key: MALLOC_ARENA_MAX
+        value: "2"

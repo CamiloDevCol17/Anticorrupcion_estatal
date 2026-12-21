@@ -15,16 +15,24 @@ mismo proveedor. Para cada caso se calcula:
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from collections import OrderedDict, defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from irregularity_engine import RULES
+import db
+from irregularity_engine import R_VALOR_DUDOSO, RULES, VALOR_SEGURO
 from legal import AUTORIDADES, DOCUMENTOS_BASE, LEGAL, SOLIDEZ_ORDEN, contraloria_sugerida
 
 STRONG_RULES = [r for r, v in LEGAL.items() if v["solidez"] == "fuerte"]
-AUTORIDAD_ORDEN = ["entidad", "contraloria", "procuraduria", "fiscalia"]
+# Reglas que abren un caso aunque su evidencia sea «media»: señalan una prohibición legal concreta que
+# amerita un derecho de petición (fraccionamiento, posible colusión, sanciones del contratista, Ley de Garantías,
+# supervisión ejercida por un contratista, oferente único reiterado).
+CASE_RULES = STRONG_RULES + ["R1_FRACCIONAMIENTO", "R17_REPRESENTANTE_COMPARTIDO", "R21_SANCIONADO_DESTITUCION",
+                             "R22_MULTAS_REITERADAS", "R23_CONVENIO_PERIODO_ELECTORAL", "R25_SUPERVISOR_CONTRATISTA",
+                             "R28_OFERENTE_UNICO_REITERADO"]
+AUTORIDAD_ORDEN = ["entidad", "contraloria", "procuraduria", "sic", "fiscalia"]
 # id de caso -> (entidad, proveedor_key), para abrir un caso sin recalcular todos
 _KEYS: dict[str, tuple[str | None, str]] = {}
 
@@ -89,13 +97,13 @@ _CONTRACT_COLS = """c.id_contrato, c.nombre_entidad, c.nit_entidad, c.departamen
 
 
 def _candidate_rows(conn: sqlite3.Connection, where_sql: str, params: list[Any], extra: str | None = None, extra_params: tuple = ()) -> list[sqlite3.Row]:
-    strong = " OR ".join("(',' || rs.rules || ',') LIKE ?" for _ in STRONG_RULES)
+    strong = " OR ".join("(',' || rs.rules || ',') LIKE ?" for _ in CASE_RULES)
     cond = f"(rs.risk_level IN ('alto','critico') OR {strong})"
     conds = [where_sql[len("WHERE "):]] if where_sql else []
     conds.append(cond)
     if extra:
         conds.append(extra)
-    all_params = list(params) + [f"%,{r},%" for r in STRONG_RULES] + list(extra_params)
+    all_params = list(params) + [f"%,{r},%" for r in CASE_RULES] + list(extra_params)
     return conn.execute(
         f"""SELECT {_CONTRACT_COLS}
             FROM risk_scores rs JOIN contratos c ON c.id_contrato = rs.id_contrato
@@ -135,7 +143,7 @@ def _group(rows: list[sqlite3.Row]) -> "OrderedDict[str, dict[str, Any]]":
             g["documento_proveedor"] = ", ".join(docs)
             g["red"] = True
         g["num_contratos"] = len(g["contratos"])
-        g["valor_total"] = sum(c["valor_del_contrato"] or 0 for c in g["contratos"])
+        g["valor_total"] = sum(c["valor_del_contrato"] or 0 for c in g["contratos"] if R_VALOR_DUDOSO not in (c["rules"] or ""))
         g["riesgo_max"] = max(c["total_score"] or 0 for c in g["contratos"])
         g["prioridad"] = round(sum(c["priority"] or 0 for c in g["contratos"][:20]), 1)
         rules = {r for c in g["contratos"] for r in (c["rules"] or "").split(",") if r}
@@ -151,10 +159,11 @@ def _case_key(r: sqlite3.Row | dict[str, Any]) -> str:
     return r["proveedor_key"] or r["proveedor_adjudicado"] or r["id_contrato"]
 
 
-def _key_condition(key: str) -> tuple[str, str]:
+def _key_condition(key: str) -> tuple[str, list[str]]:
     if key.startswith("REP-"):
-        return "c.representante_legal_id = ?", key[4:]
-    return "COALESCE(c.proveedor_key, c.proveedor_adjudicado, c.id_contrato) = ?", key
+        return "c.representante_legal_id = ?", [key[4:]]
+    # Escrita así puede usar el índice de proveedor_key; con COALESCE sobre las tres columnas recorría todos los contratos.
+    return "(c.proveedor_key = ? OR (c.proveedor_key IS NULL AND COALESCE(c.proveedor_adjudicado, c.id_contrato) = ?))", [key, key]
 
 
 def _solidez(rules: set[str]) -> str:
@@ -198,6 +207,31 @@ def list_cases(conn: sqlite3.Connection, where_sql: str = "", params: list[Any] 
     return [_summary(c) for c in cases[:limit]]
 
 
+def guardar_publicos(conn: sqlite3.Connection) -> int:
+    """Deja calculada la lista de casos de la versión pública (la llama publicar.py): agruparlos en cada visita sería muy lento."""
+    conn.execute("CREATE TABLE casos_publicos (id TEXT PRIMARY KEY, entidad TEXT, proveedor_key TEXT, departamento TEXT, municipio TEXT, "
+                 "solidez INTEGER, prioridad REAL, resumen TEXT) WITHOUT ROWID")
+    n = 0
+    for c in _group(_candidate_rows(conn, "", [])).values():
+        conn.execute("INSERT INTO casos_publicos VALUES (?,?,?,?,?,?,?,?)", (c["id"], c["entidad"], c["proveedor_key"], c["departamento"], c["municipio"],
+                     SOLIDEZ_ORDEN[c["solidez"]], c["prioridad"], json.dumps(_summary(c), ensure_ascii=False)))
+        n += 1
+    conn.execute("CREATE INDEX idx_casos_orden ON casos_publicos(solidez DESC, prioridad DESC)")
+    conn.execute("CREATE INDEX idx_casos_lugar ON casos_publicos(departamento, municipio)")
+    conn.commit()
+    return n
+
+
+def publicos(conn: sqlite3.Connection, departamento: str | None, municipio: str | None, limit: int, solidez_min: str | None = None) -> list[dict[str, Any]]:
+    conds, params = ["solidez >= ?"], [SOLIDEZ_ORDEN[solidez_min] if solidez_min else 0]
+    for campo, valor in (("departamento", departamento), ("municipio", municipio)):
+        if valor:
+            conds.append(f"{campo} = ?")
+            params.append(valor)
+    return [json.loads(r[0]) for r in conn.execute(
+        f"SELECT resumen FROM casos_publicos WHERE {' AND '.join(conds)} ORDER BY solidez DESC, prioridad DESC LIMIT ?", (*params, limit))]
+
+
 def _summary(c: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": c["id"], "entidad": c["entidad"], "proveedor_key": c["proveedor_key"], "departamento": c["departamento"], "municipio": c["municipio"],
@@ -211,15 +245,22 @@ def _summary(c: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def summaries_for(conn: sqlite3.Connection, pares: list[tuple[str | None, str]]) -> list[dict[str, Any]]:
-    """Resumen de casos concretos (los que el usuario está siguiendo), sin importar los filtros."""
+def summaries_for(conn: sqlite3.Connection, pares: list[tuple[str | None, str, str | None]]) -> list[dict[str, Any]]:
+    """Resumen de casos concretos (los que el usuario está siguiendo), sin importar los filtros.
+
+    Cada par lleva también el contrato desde el que se empezó: si no hay un caso agrupado, se muestra ese contrato."""
     out = []
-    for entidad, key in pares:
+    for entidad, key, id_contrato in pares:
         if not key:
             continue
-        cond, param = _key_condition(key)
-        groups = _group(_candidate_rows(conn, "", [], f"c.nombre_entidad IS ? AND {cond}", (entidad, param)))
-        out.extend(_summary(c) for c in groups.values())
+        cond, clave = _key_condition(key)
+        groups = _group(_candidate_rows(conn, "", [], f"c.nombre_entidad IS ? AND {cond}", (entidad, *clave)))
+        if groups:
+            out.extend(_summary(c) for c in groups.values())
+        elif id_contrato:
+            caso = caso_de_contrato(conn, id_contrato)
+            if caso:
+                out.append(_summary(caso))
     return out
 
 
@@ -236,15 +277,40 @@ def get_case(conn: sqlite3.Connection, cid: str, entidad: str | None = None,
     """Detalle completo del caso, con alertas, contexto y ruta de denuncia."""
     if not proveedor_key and cid in _KEYS:
         entidad, proveedor_key = _KEYS[cid]
+    if not proveedor_key and db.SOLO_LECTURA:
+        r = conn.execute("SELECT entidad, proveedor_key FROM casos_publicos WHERE id = ?", (cid,)).fetchone()
+        if not r:
+            return None
+        entidad, proveedor_key = r
     if proveedor_key and case_id(entidad, proveedor_key) == cid:
-        cond, param = _key_condition(proveedor_key)
-        groups = _group(_candidate_rows(conn, "", [], f"c.nombre_entidad IS ? AND {cond}", (entidad, param)))
+        cond, clave = _key_condition(proveedor_key)
+        groups = _group(_candidate_rows(conn, "", [], f"c.nombre_entidad IS ? AND {cond}", (entidad, *clave)))
     else:
         groups = _group(_candidate_rows(conn, "", []))
     case = groups.get(cid)
     if not case:
         return None
+    _completar(conn, case)
+    _KEYS[cid] = (case["entidad"], case["proveedor_key"])
+    return case
 
+
+def caso_de_contrato(conn: sqlite3.Connection, id_contrato: str) -> dict[str, Any] | None:
+    """Un caso con un solo contrato, tenga o no hallazgos (para pedir explicaciones o denunciar cualquiera).
+
+    Conserva el id del caso «entidad + contratista»: así el seguimiento es el mismo en la lista de casos y en el contrato."""
+    fila = conn.execute(f"SELECT {_CONTRACT_COLS} FROM contratos c LEFT JOIN risk_scores rs ON rs.id_contrato = c.id_contrato "
+                        "WHERE c.id_contrato = ?", (id_contrato,)).fetchone()
+    if not fila:
+        return None
+    case = next(iter(_group([fila]).values()))
+    _completar(conn, case)
+    case["un_contrato"] = True
+    return case
+
+
+def _completar(conn: sqlite3.Connection, case: dict[str, Any]) -> None:
+    """Agrega al caso hallazgos, contexto, documentos y preguntas para pedir, autoridades y ruta."""
     ids = [c["id_contrato"] for c in case["contratos"]]
     alerts_by_rule: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for i in range(0, len(ids), 900):
@@ -270,19 +336,21 @@ def get_case(conn: sqlite3.Connection, cid: str, entidad: str | None = None,
         })
 
     # Contexto: peso del proveedor en la entidad y alcance del proveedor
-    ent = conn.execute(
-        "SELECT COUNT(*) n, COALESCE(SUM(valor_del_contrato),0) v FROM contratos WHERE nombre_entidad IS ?", (case["entidad"],)
+    # En la versión pública la base no trae todos los contratos de la entidad, pero sí sus totales.
+    ent = conn.execute("SELECT contratos n, valor v FROM totales WHERE tipo = 'entidad' AND clave = ?", (case["entidad"],)).fetchone() if db.SOLO_LECTURA else None
+    ent = ent or conn.execute(
+        f"SELECT COUNT(*) n, COALESCE(SUM({VALOR_SEGURO}),0) v FROM contratos c WHERE c.nombre_entidad IS ?", (case["entidad"],)
     ).fetchone()
-    cond, param = _key_condition(case["proveedor_key"])
+    cond, clave = _key_condition(case["proveedor_key"])
     prov = conn.execute(
-        f"""SELECT COUNT(*) n, COALESCE(SUM(valor_del_contrato),0) v, COUNT(DISTINCT nombre_entidad) e
+        f"""SELECT COUNT(*) n, COALESCE(SUM({VALOR_SEGURO}),0) v, COUNT(DISTINCT nombre_entidad) e
             FROM contratos c WHERE {cond}""",
-        (param,),
+        clave,
     ).fetchone()
     pair_all = conn.execute(
-        f"""SELECT COUNT(*) n, COALESCE(SUM(valor_del_contrato),0) v FROM contratos c
+        f"""SELECT COUNT(*) n, COALESCE(SUM({VALOR_SEGURO}),0) v FROM contratos c
             WHERE c.nombre_entidad IS ? AND {cond}""",
-        (case["entidad"], param),
+        (case["entidad"], *clave),
     ).fetchone()
     contexto = {
         "contratos_entidad": ent["n"], "valor_entidad": ent["v"],
@@ -345,25 +413,24 @@ def get_case(conn: sqlite3.Connection, cid: str, entidad: str | None = None,
         "autoridades": autoridades,
         "ruta": ruta,
         "resumen": _narrativa(case, hallazgos, contexto),
+        "resumen_corto": _narrativa(case, [], contexto),
         "vence_respuesta": vence.isoformat(),
         "contraloria_sugerida": contraloria_sugerida(case["entidad"], case["departamento"]),
         "revision_documental": revision_documental,
     })
-    _KEYS[cid] = (case["entidad"], case["proveedor_key"])
-    return case
 
 
 def _narrativa(case: dict[str, Any], hallazgos: list[dict[str, Any]], ctx: dict[str, Any]) -> str:
     fechas = sorted(c["fecha_de_firma"][:10] for c in case["contratos"] if c["fecha_de_firma"])
     periodo = f" entre el {fechas[0]} y el {fechas[-1]}" if len(fechas) > 1 else (f" el {fechas[0]}" if fechas else "")
     partes = [
-        f"Según SECOP II, {case['entidad']} celebró {case['num_contratos']} contrato(s) con hallazgos con "
+        f"Según SECOP II, {case['entidad']} celebró {case['num_contratos']} contrato(s){' con hallazgos' if case['reglas'] else ''} con "
         f"{case['proveedor']}{' (documento ' + case['documento_proveedor'] + ')' if case['documento_proveedor'] else ''}"
         f"{periodo}, por un valor total de {_money(case['valor_total'])}."
     ]
     if ctx["participacion"] >= 0.05:
         partes.append(f"En total este proveedor tiene {ctx['contratos_par']} contrato(s) con la entidad, equivalentes al "
-                      f"{ctx['participacion']:.0%} del valor que la entidad tiene registrado en la base.")
+                      f"{ctx['participacion']:.0%} del valor de los contratos de la entidad que se revisaron.")
     if ctx["entidades_proveedor"] > 1:
         partes.append(f"El proveedor contrata además con {ctx['entidades_proveedor'] - 1} entidad(es) más, "
                       f"por {_money(ctx['valor_proveedor_total'])} en total.")

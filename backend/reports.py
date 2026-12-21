@@ -14,12 +14,24 @@ import io
 import sqlite3
 from typing import Any, Iterable
 
-from irregularity_engine import RULES
+import db
+from irregularity_engine import RULES, VALOR_ORDEN, VALOR_SEGURO
+
+# De dónde salen las listas y las sumas. La base de la versión pública trae la tabla «lista»: una fila corta por contrato, con su
+# riesgo y su valor ya depurado, para que un servidor pequeño no tenga que recorrer los contratos completos.
+if db.SOLO_LECTURA:
+    SOLOS = CON_RIESGO = CON_ALERTAS = "lista c"
+    RS, VALOR, POR_VALOR = "c", "c.valor_seguro", "c.valor_orden"
+else:
+    SOLOS = "contratos c"
+    CON_RIESGO = "contratos c LEFT JOIN risk_scores rs ON rs.id_contrato = c.id_contrato"
+    CON_ALERTAS = "risk_scores rs JOIN contratos c ON c.id_contrato = rs.id_contrato"
+    RS, VALOR, POR_VALOR = "rs", VALOR_SEGURO, VALOR_ORDEN
 
 ORDERS = {
     "prioridad": "rs.priority DESC",
-    "riesgo": "rs.total_score DESC, c.valor_del_contrato DESC",
-    "valor": "c.valor_del_contrato DESC",
+    "riesgo": f"rs.total_score DESC, {VALOR_ORDEN} DESC",
+    "valor": f"{VALOR_ORDEN} DESC",
     "fecha": "c.fecha_de_firma DESC",
 }
 
@@ -33,12 +45,14 @@ def ranked_contracts(
     offset: int = 0,
     nivel: str | None = None,
     regla: str | None = None,
+    todos: bool = False,
 ) -> list[dict[str, Any]]:
+    """`todos` incluye también los contratos sin alertas."""
     conds = [where_sql[len("WHERE "):]] if where_sql else []
     params = list(params)
     if nivel:
         niveles = [n.strip() for n in nivel.split(",") if n.strip()]
-        conds.append(f"rs.risk_level IN ({','.join('?' * len(niveles))})")
+        conds.append(f"COALESCE(rs.risk_level,'sin_alertas') IN ({','.join('?' * len(niveles))})")
         params += niveles
     if regla:
         conds.append("(',' || rs.rules || ',') LIKE ?")
@@ -49,8 +63,9 @@ def ranked_contracts(
         SELECT c.id_contrato, c.nombre_entidad, c.departamento, c.municipio, c.proveedor_adjudicado,
                c.documento_proveedor, c.valor_del_contrato, c.fecha_de_firma, c.modalidad_de_contratacion,
                c.objeto_del_contrato, c.urlproceso,
-               rs.total_score AS risk_score, rs.risk_level, rs.alert_count, rs.priority, rs.rules
-        FROM risk_scores rs JOIN contratos c ON c.id_contrato = rs.id_contrato
+               COALESCE(rs.total_score, 0) AS risk_score, COALESCE(rs.risk_level, 'sin_alertas') AS risk_level,
+               COALESCE(rs.alert_count, 0) AS alert_count, COALESCE(rs.priority, 0) AS priority, rs.rules
+        FROM {'contratos c LEFT JOIN risk_scores rs' if todos else 'risk_scores rs JOIN contratos c'} ON c.id_contrato = rs.id_contrato
         {where}
         ORDER BY {ORDERS.get(order, ORDERS['prioridad'])}
         LIMIT ? OFFSET ?
@@ -73,13 +88,13 @@ def ranking(conn: sqlite3.Connection, by: str, where_sql: str, params: list[Any]
         f"""
         SELECT {key} AS clave, {label} AS nombre,
                COUNT(*) AS num_contratos,
-               COALESCE(SUM(c.valor_del_contrato), 0) AS valor_total,
-               SUM(CASE WHEN rs.risk_level IN ('alto','critico') THEN 1 ELSE 0 END) AS contratos_riesgo_alto,
-               COALESCE(SUM(CASE WHEN rs.risk_level IN ('alto','critico') THEN c.valor_del_contrato END), 0) AS valor_riesgo_alto,
-               ROUND(AVG(COALESCE(rs.total_score, 0)), 1) AS riesgo_promedio,
-               MAX(COALESCE(rs.total_score, 0)) AS riesgo_maximo,
-               COALESCE(SUM(rs.alert_count), 0) AS alertas
-        FROM contratos c LEFT JOIN risk_scores rs ON rs.id_contrato = c.id_contrato
+               COALESCE(SUM({VALOR}), 0) AS valor_total,
+               SUM(CASE WHEN {RS}.risk_level IN ('alto','critico') THEN 1 ELSE 0 END) AS contratos_riesgo_alto,
+               COALESCE(SUM(CASE WHEN {RS}.risk_level IN ('alto','critico') THEN {VALOR} END), 0) AS valor_riesgo_alto,
+               ROUND(AVG(COALESCE({RS}.total_score, 0)), 1) AS riesgo_promedio,
+               MAX(COALESCE({RS}.total_score, 0)) AS riesgo_maximo,
+               COALESCE(SUM({RS}.alert_count), 0) AS alertas
+        FROM {CON_RIESGO}
         {where}
         GROUP BY clave
         HAVING alertas > 0
@@ -125,7 +140,8 @@ def _excel(v: Any) -> Any:
 
 
 def contracts_csv(conn: sqlite3.Connection, where_sql: str, params: list[Any], order: str, limit: int, nivel: str | None, regla: str | None) -> str:
-    rows = ranked_contracts(conn, where_sql, params, order=order, limit=limit, nivel=nivel, regla=regla)
+    todos = "sin_alertas" in (nivel or "") or nivel == "todos"
+    rows = ranked_contracts(conn, where_sql, params, order=order, limit=limit, nivel=None if nivel == "todos" else nivel, regla=regla, todos=todos)
     alerts = alerts_for(conn, [r["id_contrato"] for r in rows])
     for r in rows:
         r["reglas"] = " | ".join(RULES.get(a["rule_id"], {}).get("nombre", a["rule_id"]) for a in alerts.get(r["id_contrato"], []))

@@ -38,7 +38,7 @@ def _docx_text(content: bytes) -> str:
 
 
 def test_casos_agrupan_y_ordenan(conn):
-    cases = casos.list_cases(conn, limit=50)
+    cases = casos.list_cases(conn, limit=500)
     assert cases and cases[0]["solidez"] == "fuerte"
     orden = [casos.SOLIDEZ_ORDEN[c["solidez"]] for c in cases]
     assert orden == sorted(orden, reverse=True)
@@ -52,7 +52,9 @@ def test_red_de_empresas_es_un_solo_caso(conn):
     assert len(red) == 1
     assert red[0]["num_contratos"] == 2 and "EMPRESA HERMANA 0" in red[0]["proveedor"] and "EMPRESA HERMANA 1" in red[0]["proveedor"]
     full = casos.get_case(conn, red[0]["id"])
-    assert full and full["num_contratos"] == 2 and "fiscalia" in full["autoridades"]
+    # Compartir representante legal no es ilegal por sí mismo: la posible colusión la investiga la SIC,
+    # y la Fiscalía solo se sugiere con evidencia fuerte.
+    assert full and full["num_contratos"] == 2 and "sic" in full["autoridades"] and "fiscalia" not in full["autoridades"]
 
 
 def test_fiscalia_solo_con_evidencia_fuerte(conn):
@@ -74,7 +76,7 @@ def test_documentos_word_validos(conn):
     pet = {"nombre": "Ciudadana Prueba", "cedula": "123", "correo": "a@b.co"}
     xml = _docx_text(docgen.peticion_entidad(c, pet))
     assert "Ciudadana Prueba" in xml and "Ley 1755 de 2015" in xml and "[CIUDAD]" in xml
-    for aut in ("contraloria", "procuraduria", "fiscalia", "transparencia"):
+    for aut in ("contraloria", "procuraduria", "sic", "fiscalia", "transparencia"):
         xml = _docx_text(docgen.solicitud_autoridad(c, aut, None))
         assert "[NOMBRE COMPLETO]" in xml and "ANEXO 1" in xml
 
