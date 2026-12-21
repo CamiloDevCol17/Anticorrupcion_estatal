@@ -3,354 +3,400 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Vigía · Expediente de contratación pública</title>
+<title>Vigía · Vigila en qué se gasta la plata pública</title>
+<meta name="description" content="Busca los contratos de tu municipio, entiende qué preocupa y mira a quién pedirle explicaciones." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23B9922F'/%3E%3Ctext x='16' y='23' font-family='Georgia' font-size='20' font-weight='700' text-anchor='middle' fill='%2312181F'%3EV%3C/text%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css?v=8" />
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="styles.css?v=10" />
 </head>
 <body>
-<div id="version-banner" hidden style="background:#B33F32;color:#fff;padding:10px 16px;font:14px/1.4 system-ui,sans-serif;text-align:center">
-  Tu navegador está usando una versión anterior del panel guardada en caché. Presiona <strong>Ctrl + F5</strong> (en Mac: <strong>Cmd + Shift + R</strong>) para cargar la nueva.
+<a class="saltar" href="#contenido">Saltar al contenido</a>
+<div id="version-banner" class="aviso-version" hidden>
+  Tu navegador está usando una versión anterior del panel. Presiona <strong>Ctrl + F5</strong> (en Mac: <strong>Cmd + Shift + R</strong>) para cargar la nueva.
 </div>
 
-<div class="page">
+<header class="cabecera">
+  <div class="cabecera__in">
+    <button type="button" class="marca" data-ir="inicio" aria-label="Vigía, ir al inicio">
+      <span class="marca__v" aria-hidden="true">V</span>
+      <span class="marca__txt"><strong>Vigía</strong><small>Vigila en qué se gasta la plata pública</small></span>
+    </button>
+    <div class="cabecera__der">
+      <button type="button" class="conexion" id="db-status" data-ir="estado" title="Ver el estado de Vigía y hacer una copia de respaldo">
+        <span class="dot" aria-hidden="true"></span><span id="db-status-text">Conectando…</span>
+      </button>
+      <button id="f-scan" class="btn btn--primary" type="button" title="Trae de SECOP II los contratos nuevos y los que cambiaron, y los revisa">Actualizar datos</button>
+    </div>
+  </div>
+  <nav class="nav" id="vistas" role="tablist" aria-label="Secciones de Vigía">
+    <button type="button" role="tab" class="nav__tab is-active" data-ir="inicio">Inicio</button>
+    <button type="button" role="tab" class="nav__tab" data-ir="contratos">Contratos</button>
+    <button type="button" role="tab" class="nav__tab" data-ir="abiertos">Abiertos hoy <span class="nav__badge" id="badge-abiertos"></span></button>
+    <button type="button" role="tab" class="nav__tab" data-ir="casos">Casos y denuncias <span class="nav__badge" id="badge-casos"></span></button>
+    <button type="button" role="tab" class="nav__tab" data-ir="vigilancia">Vigilancia <span class="nav__badge" id="badge-novedades"></span></button>
+    <span class="nav__sep" aria-hidden="true"></span>
+    <button type="button" role="tab" class="nav__tab nav__tab--sec" data-ir="lote">Revisar muchos <span class="nav__badge" id="badge-lote"></span></button>
+    <button type="button" role="tab" class="nav__tab nav__tab--sec" data-ir="estadisticas">Estadísticas</button>
+  </nav>
+</header>
 
-  <!-- ===================== ENCABEZADO ===================== -->
-  <header class="masthead">
-    <div class="masthead__mark" aria-hidden="true">V</div>
-    <div class="masthead__title">
-      <h1>Vigía</h1>
-      <p>Expediente digital de contratación pública · datos SECOP II</p>
-    </div>
-    <div class="masthead__status" id="db-status">
-      <span class="dot"></span>
-      <span id="db-status-text">Verificando conexión…</span>
-    </div>
-  </header>
+<main class="page" id="contenido">
 
-  <!-- ===================== BARRA DE FILTROS ===================== -->
-  <form class="filters" id="filters-form" action="#" onsubmit="event.preventDefault(); return false;" aria-label="Filtros de búsqueda">
-    <div class="filters__group">
-      <label for="f-search">Buscar entidad o proveedor</label>
-      <input type="search" id="f-search" placeholder="Ej. Alcaldía de Medellín…" />
+  <div class="scan-bar" id="scan-bar" role="status">
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="scan-text">Trabajando…</span>
+    <span class="scan-bar__nota">Puedes seguir usando la página.</span>
+  </div>
+
+  <!-- ===================== INICIO ===================== -->
+  <section data-vista="inicio">
+    <div class="portada">
+      <h1>¿Qué quieres revisar?</h1>
+      <p class="portada__sub">Busca tu municipio, una alcaldía, una empresa, una persona o el número de un contrato.</p>
+      <div class="buscador" data-buscador="abrir">
+        <input type="search" id="buscar" class="buscador__campo" placeholder="Por ejemplo: el nombre de tu municipio" autocomplete="off" spellcheck="false"
+               role="combobox" aria-expanded="false" aria-controls="buscar-lista" aria-label="Buscar municipio, entidad, contratista o contrato" />
+        <div class="buscador__lista" id="buscar-lista" role="listbox" hidden></div>
+      </div>
+      <form class="lugar" id="lugar-form">
+        <span>O elige el lugar:</span>
+        <select id="lugar-departamento" aria-label="Departamento"><option value="">Departamento</option></select>
+        <select id="lugar-municipio" aria-label="Municipio" disabled><option value="">Todo el departamento</option></select>
+        <button class="btn" type="submit">Ver cómo se contrata</button>
+      </form>
     </div>
-    <div class="filters__group">
-      <label for="f-departamento">Departamento</label>
-      <select id="f-departamento">
-        <option value="">Todos</option>
-      </select>
+
+    <div id="primer-uso" class="tarjeta tarjeta--aviso" hidden>
+      <h2>Empieza por traer los contratos</h2>
+      <p>Tu base todavía está vacía. Presiona <strong>Actualizar datos</strong> y Vigía descarga los contratos públicos de SECOP II. La primera vez puede tardar varios minutos.</p>
+      <button type="button" class="btn btn--primary" data-sincronizar>Actualizar datos</button>
     </div>
-    <div class="filters__group">
-      <label for="f-municipio">Municipio</label>
-      <select id="f-municipio">
-        <option value="">Todos</option>
-      </select>
+
+    <div class="accesos">
+      <button type="button" class="acceso acceso--alerta" data-ir="contratos">
+        <span class="acceso__n" id="in-riesgo">—</span>
+        <strong>Contratos que más preocupan</strong>
+        <span id="in-riesgo-txt">Los que tienen más señales de alerta.</span>
+      </button>
+      <button type="button" class="acceso" data-ir="abiertos">
+        <span class="acceso__n" id="in-abiertos">—</span>
+        <strong>Todavía se pueden corregir</strong>
+        <span>Procesos abiertos con señales. Avisa antes de que firmen.</span>
+      </button>
+      <button type="button" class="acceso" data-ir="casos">
+        <span class="acceso__n" id="in-casos">—</span>
+        <strong>Peticiones y denuncias en curso</strong>
+        <span id="in-casos-txt">Lleva la cuenta de lo que enviaste.</span>
+      </button>
+      <button type="button" class="acceso" data-ir="vigilancia">
+        <span class="acceso__n" id="in-novedades">—</span>
+        <strong>Novedades de lo que vigilas</strong>
+        <span>Sigue a tu alcaldía y entérate de cada contrato nuevo.</span>
+      </button>
     </div>
-    <div class="filters__group">
-      <label for="f-modalidad">Modalidad</label>
-      <select id="f-modalidad">
-        <option value="">Todas</option>
-      </select>
+
+    <div class="seccion">
+      <header class="seccion__head">
+        <h2>Los que más preocupan ahora</h2>
+        <button type="button" class="link-btn" data-ir="contratos">Ver todos</button>
+      </header>
+      <div id="inicio-contratos" class="lista"><p class="nota">Cargando…</p></div>
     </div>
-    <div class="filters__group">
-      <label for="f-fecha-inicio">Desde fecha</label>
-      <input type="date" id="f-fecha-inicio" />
+
+    <div class="seccion">
+      <header class="seccion__head"><h2>Cómo usar Vigía</h2></header>
+      <ol class="como">
+        <li><strong>Busca</strong><span>Escribe tu municipio o abre uno de los contratos de esta página.</span></li>
+        <li><strong>Entiende</strong><span>Vigía te explica qué se contrató, cuánto cuesta y qué llama la atención.</span></li>
+        <li><strong>Actúa</strong><span>Cada contrato te dice a quién pedirle explicaciones, dónde denunciar y cómo demandar, con las cartas ya escritas.</span></li>
+      </ol>
+      <p class="nota" id="in-base"></p>
     </div>
-    <div class="filters__group">
-      <label for="f-fecha-fin">Hasta fecha</label>
-      <input type="date" id="f-fecha-fin" />
+  </section>
+
+  <!-- ===================== FILTROS (contratos, casos, lote y estadísticas) ===================== -->
+  <form class="filtros" id="filters-form" action="#" data-vista="contratos casos lote estadisticas" aria-label="Filtros" hidden>
+    <div class="filtros__fila">
+      <label class="campo campo--ancho"><span>Buscar</span>
+        <input type="search" id="f-search" placeholder="Entidad, contratista o palabra del contrato" /></label>
+      <label class="campo"><span>Departamento</span>
+        <select id="f-departamento"><option value="">Todos</option></select></label>
+      <label class="campo"><span>Municipio</span>
+        <select id="f-municipio"><option value="">Todos</option></select></label>
+      <div class="filtros__botones">
+        <button id="f-mas" class="btn" type="button" aria-expanded="false" aria-controls="filtros-mas">Más filtros</button>
+        <button id="f-clear" class="btn btn--texto" type="button">Limpiar</button>
+      </div>
     </div>
-    <div class="filters__group">
-      <label for="f-nivel">Nivel de riesgo</label>
-      <select id="f-nivel">
-        <option value="">Todos</option>
-        <option value="critico,alto">Alto y crítico</option>
-        <option value="critico">Solo crítico</option>
-        <option value="medio">Medio</option>
-        <option value="bajo">Bajo</option>
-        <option value="sin_alertas">Sin alertas</option>
-      </select>
-    </div>
-    <div class="filters__group">
-      <label for="f-regla">Regla</label>
-      <select id="f-regla">
-        <option value="">Todas</option>
-      </select>
-    </div>
-    <div class="filters__group">
-      <label for="f-orden">Ordenar por</label>
-      <select id="f-orden">
-        <option value="prioridad">Prioridad (riesgo × valor)</option>
-        <option value="riesgo">Puntaje de riesgo</option>
-        <option value="valor">Valor</option>
-        <option value="fecha">Fecha de firma</option>
-      </select>
-    </div>
-    <div class="filters__actions">
-      <button id="f-submit" class="btn btn--primary" type="button">Buscar</button>
-      <button id="f-clear" class="btn btn--ghost" type="button">Limpiar</button>
-      <button id="f-scan" class="btn btn--scan" type="button" title="Descargar y analizar nuevos contratos de SECOP II">Actualizar SECOP</button>
-      <label class="btn btn--ghost" for="f-file" title="Cargar un CSV o JSON con contratos para analizarlos automáticamente">Importar archivo</label>
-      <input type="file" id="f-file" accept=".csv,.json,.jsonl,.txt" hidden />
+    <div class="filtros__fila" id="filtros-mas" hidden>
+      <label class="campo"><span>Cómo se contrató</span>
+        <select id="f-modalidad"><option value="">Todas las formas</option></select></label>
+      <label class="campo"><span>Firmado desde</span><input type="date" id="f-fecha-inicio" /></label>
+      <label class="campo"><span>Firmado hasta</span><input type="date" id="f-fecha-fin" /></label>
+      <label class="campo" data-solo-contratos><span>Nivel de alerta</span>
+        <select id="f-nivel">
+          <option value="">Todos</option>
+          <option value="critico,alto" selected>Alto y crítico</option>
+          <option value="critico">Solo crítico</option>
+          <option value="medio">Medio</option>
+          <option value="bajo">Bajo</option>
+          <option value="sin_alertas">Sin alertas</option>
+        </select></label>
+      <label class="campo" data-solo-contratos><span>Señal de alerta</span>
+        <select id="f-regla"><option value="">Todas</option></select></label>
     </div>
   </form>
 
-  <!-- ===================== FICHAS RESUMEN (ESTILO FOLIO) ===================== -->
-  <section class="summary" aria-label="Resumen general">
-    <article class="folio">
-      <span class="folio__num">01</span>
-      <h2 class="folio__label">Contratos registrados</h2>
-      <p class="folio__value" id="s-total">&mdash;</p>
-    </article>
-    <article class="folio">
-      <span class="folio__num">02</span>
-      <h2 class="folio__label">Valor total (COP)</h2>
-      <p class="folio__value" id="s-valor">&mdash;</p>
-    </article>
-    <article class="folio">
-      <span class="folio__num">03</span>
-      <h2 class="folio__label">Entidades contratantes</h2>
-      <p class="folio__value" id="s-entidades">&mdash;</p>
-    </article>
-    <article class="folio">
-      <span class="folio__num">04</span>
-      <h2 class="folio__label">Proveedores adjudicados</h2>
-      <p class="folio__value" id="s-proveedores">&mdash;</p>
-    </article>
-    <article class="folio folio--alert">
-      <span class="folio__num">05</span>
-      <h2 class="folio__label">Contratos riesgo alto / crítico</h2>
-      <p class="folio__value" id="s-alertas">&mdash;</p>
-      <p class="folio__sub" id="s-valor-riesgo"></p>
-    </article>
+  <!-- ===================== CONTRATOS ===================== -->
+  <section data-vista="contratos" hidden>
+    <header class="titulo">
+      <div>
+        <h1>Contratos</h1>
+        <p id="table-count">Cargando…</p>
+      </div>
+      <div class="titulo__der">
+        <div class="segmento" role="group" aria-label="Qué contratos ver">
+          <button type="button" data-segmento="critico,alto" class="is-active">Los que más preocupan</button>
+          <button type="button" data-segmento="">Todos</button>
+        </div>
+        <label class="campo campo--linea"><span>Ordenar por</span>
+          <select id="f-orden">
+            <option value="prioridad">Más urgentes</option>
+            <option value="riesgo">Más señales</option>
+            <option value="valor">Más caros</option>
+            <option value="fecha">Más recientes</option>
+          </select></label>
+      </div>
+    </header>
+    <div id="lista-contratos" class="lista"><p class="nota">Cargando…</p></div>
+    <footer class="paginas">
+      <button id="p-prev" class="btn" type="button">← Anterior</button>
+      <span id="p-info">Página 1</span>
+      <button id="p-next" class="btn" type="button">Siguiente →</button>
+    </footer>
+    <p class="nota nota--centro"><a class="link" id="exp-todos" href="#" download>Descargar esta lista para Excel (CSV)</a> <span id="last-scan"></span></p>
   </section>
 
-  <!-- ===================== BARRA DE ESCANEO ===================== -->
-  <div class="scan-bar" id="scan-bar">
-    <div class="scan-bar__spinner"></div>
-    <span id="scan-text">Analizando contratos en busca de irregularidades&hellip;</span>
-  </div>
-
-  <!-- ===================== NAVEGACIÓN POR PASOS ===================== -->
-  <nav class="vistas" id="vistas" role="tablist" aria-label="Secciones de Vigía">
-    <button type="button" role="tab" class="vistas__tab is-active" data-ir="riesgo"><span class="vistas__n">1</span> Contratos en riesgo <span class="vistas__badge" id="badge-riesgo"></span></button>
-    <button type="button" role="tab" class="vistas__tab" data-ir="lote"><span class="vistas__n">2</span> Revisar en lote <span class="vistas__badge" id="badge-lote"></span></button>
-    <button type="button" role="tab" class="vistas__tab" data-ir="casos"><span class="vistas__n">3</span> Casos y denuncias <span class="vistas__badge" id="badge-casos"></span></button>
-    <span class="vistas__sep" aria-hidden="true"></span>
-    <button type="button" role="tab" class="vistas__tab vistas__tab--sec" data-ir="expedientes">Todos los contratos</button>
-    <button type="button" role="tab" class="vistas__tab vistas__tab--sec" data-ir="estadisticas">Estadísticas</button>
-  </nav>
-
-  <!-- ===================== COLA DE REVISIÓN ===================== -->
-  <section class="panels">
-    <article class="panel panel--wide" data-vista="riesgo">
-      <header class="panel__head">
-        <h2>Revisar primero</h2>
-        <div class="panel__tools">
-          <span class="panel__hint" id="last-scan"></span>
-          <a class="btn btn--small" id="exp-contratos" href="#" download>Exportar CSV</a>
-        </div>
-      </header>
-      <p class="panel__note">Ordenados por prioridad (puntaje de riesgo × tamaño del contrato). Haz clic en una fila para ver sus hallazgos, revisar sus documentos y denunciarlo. Para revisar muchos a la vez, usa <button type="button" class="link-btn" data-ir="lote">Revisar en lote</button>.</p>
-      <div class="table-wrap">
-        <table class="compact">
-          <thead><tr><th>Riesgo</th><th>Entidad</th><th>Proveedor</th><th class="num">Valor</th><th>Hallazgos</th></tr></thead>
-          <tbody id="queue-body"><tr><td colspan="5" class="empty">Cargando…</td></tr></tbody>
-        </table>
+  <!-- ===================== ABIERTOS HOY ===================== -->
+  <section data-vista="abiertos" hidden>
+    <header class="titulo">
+      <div>
+        <h1>Abiertos hoy: todavía se pueden corregir</h1>
+        <p>Estos procesos aún no tienen ganador. Si algo no cuadra, cualquier persona puede enviar una observación y la entidad debe responderla antes de contratar.</p>
       </div>
-    </article>
+      <div class="titulo__der"><button type="button" class="btn" id="ab-actualizar">Buscar otra vez en SECOP II</button></div>
+    </header>
+    <form class="filtros" id="ab-form">
+      <div class="filtros__fila">
+        <label class="campo campo--ancho"><span>Buscar</span><input type="search" id="ab-q" placeholder="Entidad o qué se va a contratar" /></label>
+        <label class="campo"><span>Departamento</span><select id="ab-departamento"><option value="">Todos</option></select></label>
+        <label class="campo"><span>Ordenar por</span>
+          <select id="ab-orden">
+            <option value="senales">Más señales</option>
+            <option value="cierre">Cierran primero</option>
+            <option value="valor">Más caros</option>
+            <option value="nuevos">Más nuevos</option>
+          </select></label>
+        <label class="casilla"><input type="checkbox" id="ab-senales" checked /> Solo los que tienen señales</label>
+      </div>
+    </form>
+    <p class="nota" id="ab-estado"></p>
+    <div id="ab-lista" class="lista"><p class="nota">Cargando…</p></div>
+    <div class="paginas"><button type="button" class="btn" id="ab-mas" hidden>Ver más</button></div>
+  </section>
 
-    <article class="panel panel--wide" id="lote-panel" data-vista="lote" hidden>
-      <header class="panel__head">
-        <h2>Revisión en lote y denuncias anónimas</h2>
-      </header>
-      <ol class="pasos">
-        <li><strong>Conecta la IA gratuita</strong><span>Una sola vez. Lee los documentos técnicos por ti.</span></li>
-        <li><strong>Elige cuántos contratos</strong><span>Vigía trae sus documentos de SECOP II, lee los escaneos y los analiza, empezando por los de mayor riesgo (con los filtros de arriba).</span></li>
-        <li><strong>Descarga las denuncias</strong><span>Un PDF anónimo por autoridad, con citas y pantallazos. Léelas y envíalas desde un correo anónimo.</span></li>
-      </ol>
-      <details class="ia-config-box" id="ia-config-box">
-        <summary id="ia-config-resumen">IA gratuita y lector de escaneos</summary>
-        <div id="ia-config"><p class="caso__meta">Consultando…</p></div>
-      </details>
+  <!-- ===================== CASOS Y DENUNCIAS ===================== -->
+  <section data-vista="casos" hidden>
+    <header class="titulo">
+      <div>
+        <h1>Casos y denuncias</h1>
+        <p>Vigía junta los contratos con más señales entre una misma entidad y un mismo contratista, y te deja listas las cartas para actuar.</p>
+      </div>
+      <div class="titulo__der"><button class="btn" id="casos-zip" type="button">Descargar las cartas de esta lista (.zip)</button></div>
+    </header>
+    <div id="seg-resumen"></div>
+    <details class="plegable" id="pet-form">
+      <summary>Tus datos para firmar las cartas <span class="nota">(se guardan solo en este navegador)</span></summary>
+      <div data-pet-campos></div>
+    </details>
+    <div class="barra-lista">
+      <label class="campo campo--linea"><span>Mostrar</span>
+        <select id="casos-estado">
+          <option value="activos">Activos</option>
+          <option value="nuevo">Sin revisar</option>
+          <option value="en_curso">En curso</option>
+          <option value="vencidos">Con el plazo vencido</option>
+          <option value="descartado">Descartados</option>
+          <option value="cerrado">Cerrados</option>
+          <option value="todos">Todos</option>
+        </select></label>
+      <label class="campo campo--linea"><span>Evidencia</span>
+        <select id="casos-solidez">
+          <option value="">Toda</option>
+          <option value="media">Media o fuerte</option>
+          <option value="fuerte">Solo fuerte</option>
+        </select></label>
+    </div>
+    <div id="casos-list" class="lista"><p class="nota">Cargando…</p></div>
+  </section>
+
+  <!-- ===================== VIGILANCIA ===================== -->
+  <section data-vista="vigilancia" hidden>
+    <header class="titulo">
+      <div>
+        <h1>Vigilancia</h1>
+        <p>Elige a quién quieres seguir. Cada vez que Vigía actualiza los datos te cuenta qué contratos nuevos, cambios o procesos abiertos aparecieron.</p>
+      </div>
+    </header>
+    <div class="vigilar">
+      <label for="vig-buscar">¿Qué quieres vigilar?</label>
+      <div class="buscador buscador--chico" data-buscador="vigilar">
+        <input type="search" id="vig-buscar" class="buscador__campo" placeholder="Un municipio, una entidad, un contratista o una palabra" autocomplete="off" spellcheck="false"
+               role="combobox" aria-expanded="false" aria-controls="vig-lista" />
+        <div class="buscador__lista" id="vig-lista" role="listbox" hidden></div>
+      </div>
+      <p class="nota" id="vig-msg"></p>
+    </div>
+    <div id="vig-vigilados"></div>
+    <div class="seccion">
+      <header class="seccion__head"><h2>Novedades</h2><button type="button" class="link-btn" id="nov-vistas" hidden>Marcar todo como visto</button></header>
+      <div id="nov-lista" class="lista"><p class="nota">Cargando…</p></div>
+    </div>
+  </section>
+
+  <!-- ===================== REVISAR MUCHOS ===================== -->
+  <section data-vista="lote" id="lote-panel" hidden>
+    <header class="titulo">
+      <div>
+        <h1>Revisar muchos contratos</h1>
+        <p>Vigía trae los documentos de SECOP II, los lee (también los escaneados) y escribe la denuncia de cada contrato con hallazgos.</p>
+      </div>
+    </header>
+    <div class="tarjeta">
+      <h2>Elige cuántos</h2>
+      <p class="nota">Empieza por los de mayor alerta. Los filtros de arriba (lugar, fechas, búsqueda) también aplican.</p>
       <div class="lote-form">
-        <label>Contratos <input type="number" id="lote-n" min="1" max="500" value="20" /></label>
-        <label>Riesgo
-          <select id="lote-nivel" class="mini-select">
+        <label class="campo"><span>Contratos</span><input type="number" id="lote-n" min="1" max="500" value="20" /></label>
+        <label class="campo"><span>Nivel de alerta</span>
+          <select id="lote-nivel">
             <option value="critico,alto">Crítico y alto</option>
             <option value="critico">Solo crítico</option>
             <option value="critico,alto,medio">Crítico, alto y medio</option>
-            <option value="">Todos con alertas</option>
-          </select>
-        </label>
-        <label class="rev-check"><input type="checkbox" id="lote-ia" checked /> Análisis con IA gratuita</label>
-        <label class="rev-check"><input type="checkbox" id="lote-nuevos" checked /> Solo los que no he revisado</label>
-        <button class="btn btn--primary" type="button" id="lote-iniciar">Revisar en lote</button>
-        <span class="caso__meta" id="lote-msg"></span>
+            <option value="">Todos los que tienen señales</option>
+          </select></label>
+        <label class="casilla"><input type="checkbox" id="lote-ia" checked /> Leer con inteligencia artificial gratuita</label>
+        <label class="casilla"><input type="checkbox" id="lote-nuevos" checked /> Solo los que no he revisado</label>
+        <button class="btn btn--primary" type="button" id="lote-iniciar">Empezar a revisar</button>
+        <span class="nota" id="lote-msg"></span>
       </div>
       <div id="lote-estado" class="lote-estado"></div>
-    </article>
-
-    <article class="panel panel--wide" id="casos-panel" data-vista="casos" hidden>
-      <header class="panel__head">
-        <h2>Casos listos para radicar</h2>
-        <div class="panel__tools">
-          <select id="casos-estado" class="mini-select" aria-label="Estado de seguimiento">
-            <option value="activos">Activos (sin descartados)</option>
-            <option value="nuevo">Sin revisar</option>
-            <option value="en_curso">En curso (revisión / radicados)</option>
-            <option value="vencidos">Plazo de respuesta vencido</option>
-            <option value="descartado">Descartados</option>
-            <option value="cerrado">Cerrados</option>
-            <option value="todos">Todos</option>
-          </select>
-          <select id="casos-solidez" class="mini-select" aria-label="Solidez mínima">
-            <option value="">Toda evidencia</option>
-            <option value="media">Media o fuerte</option>
-            <option value="fuerte">Solo fuerte</option>
-          </select>
-          <button class="btn btn--small btn--primary" id="casos-zip" type="button">Descargar todos los documentos (.zip)</button>
-        </div>
-      </header>
-      <p class="panel__note">Cada caso agrupa los contratos con hallazgos entre una entidad y un proveedor. Desde cada uno puedes hacer la <strong>denuncia anónima</strong>, revisar sus documentos, descargar en Word la petición a la entidad y las solicitudes a los órganos de control, y llevar su seguimiento.</p>
-      <details class="pet-form" id="pet-form">
-        <summary>Tus datos para llenar los documentos (se guardan solo en este navegador)</summary>
-        <div class="pet-grid">
-          <label>Nombre completo<input data-pet="nombre" autocomplete="name" /></label>
-          <label>Cédula<input data-pet="cedula" /></label>
-          <label>Ciudad<input data-pet="ciudad" /></label>
-          <label>Correo<input data-pet="correo" type="email" autocomplete="email" /></label>
-          <label>Dirección<input data-pet="direccion" /></label>
-          <label>Teléfono<input data-pet="telefono" /></label>
-        </div>
-        <p class="panel__hint">Si los dejas vacíos, los documentos salen con esos campos resaltados en amarillo para completarlos a mano.</p>
-      </details>
-      <div id="seg-resumen" class="seg-resumen"></div>
-      <div id="casos-list" class="casos-list"><p class="panel__note">Cargando casos…</p></div>
-    </article>
-
-    <article class="panel" data-vista="estadisticas" hidden>
-      <header class="panel__head">
-        <h2>Proveedores en riesgo</h2>
-        <a class="btn btn--small" id="exp-proveedores" href="#" download>CSV</a>
-      </header>
-      <div class="table-wrap">
-        <table class="compact">
-          <thead><tr><th>Proveedor</th><th class="num">Alto/crít.</th><th class="num">Valor en riesgo</th></tr></thead>
-          <tbody id="rank-proveedores"></tbody>
-        </table>
-      </div>
-    </article>
-
-    <article class="panel" data-vista="estadisticas" hidden>
-      <header class="panel__head">
-        <h2>Entidades en riesgo</h2>
-        <a class="btn btn--small" id="exp-entidades" href="#" download>CSV</a>
-      </header>
-      <div class="table-wrap">
-        <table class="compact">
-          <thead><tr><th>Entidad</th><th class="num">Alto/crít.</th><th class="num">Valor en riesgo</th></tr></thead>
-          <tbody id="rank-entidades"></tbody>
-        </table>
-      </div>
-    </article>
-
-    <article class="panel panel--wide" data-vista="estadisticas" hidden>
-      <header class="panel__head"><h2>Alertas por regla</h2></header>
-      <div class="panel__body"><canvas id="chart-reglas"></canvas></div>
-    </article>
-  </section>
-
-  <!-- ===================== GRÁFICAS ===================== -->
-  <section class="panels" data-vista="estadisticas" hidden>
-    <article class="panel panel--wide">
-      <header class="panel__head">
-        <h2>Contratos firmados en el tiempo</h2>
-        <div class="panel__toggle" role="group" aria-label="Agrupar por">
-          <button class="toggle-btn is-active" data-group="day">Día</button>
-          <button class="toggle-btn" data-group="month">Mes</button>
-        </div>
-      </header>
-      <div class="panel__body"><canvas id="chart-timeline"></canvas></div>
-    </article>
-
-    <article class="panel">
-      <header class="panel__head"><h2>Modalidad de contratación</h2></header>
-      <div class="panel__body"><canvas id="chart-modalidades"></canvas></div>
-    </article>
-
-    <article class="panel">
-      <header class="panel__head"><h2>Entidades con más contratos</h2></header>
-      <div class="panel__body"><canvas id="chart-entidades"></canvas></div>
-    </article>
-
-    <article class="panel">
-      <header class="panel__head"><h2>Proveedores con más contratos</h2></header>
-      <div class="panel__body"><canvas id="chart-proveedores"></canvas></div>
-    </article>
-  </section>
-
-  <!-- ===================== TABLA DE EXPEDIENTES ===================== -->
-  <section class="dossier" aria-label="Listado de contratos" data-vista="expedientes" hidden>
-    <header class="dossier__head">
-      <h2>Expedientes</h2>
-      <span id="table-count" class="dossier__count"></span>
-      <a class="btn btn--small" id="exp-todos" href="#" download>Exportar resultados</a>
-    </header>
-
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Riesgo</th>
-            <th>Fecha firma</th>
-            <th>Entidad</th>
-            <th>Proveedor</th>
-            <th class="num">Valor</th>
-            <th>Modalidad</th>
-            <th>Estado</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody id="table-body">
-          <tr><td colspan="8" class="empty">Cargando expedientes&hellip;</td></tr>
-        </tbody>
-      </table>
     </div>
-
-    <footer class="pagination">
-      <button id="p-prev" class="btn btn--ghost" type="button">← Anterior</button>
-      <span id="p-info">Página 1</span>
-      <button id="p-next" class="btn btn--ghost" type="button">Siguiente →</button>
-    </footer>
+    <details class="plegable" id="ia-config-box">
+      <summary id="ia-config-resumen">Inteligencia artificial y lector de escaneos</summary>
+      <div id="ia-config"><p class="nota">Consultando…</p></div>
+    </details>
   </section>
 
-  <footer class="pagefoot">
-    <p>Vigía es un prototipo de monitoreo ciudadano sobre datos abiertos de SECOP II. Las cifras mostradas provienen directamente del dataset público y no constituyen una acusación sobre ninguna entidad o proveedor.</p>
+  <!-- ===================== ESTADÍSTICAS ===================== -->
+  <section data-vista="estadisticas" hidden>
+    <header class="titulo"><div><h1>Estadísticas</h1><p>Resumen de los contratos que tienes guardados. Usa los filtros de arriba para ver solo un lugar o unas fechas.</p></div></header>
+    <dl class="cifras">
+      <div><dt>Contratos</dt><dd id="s-total">—</dd></div>
+      <div><dt>Valor total</dt><dd id="s-valor">—</dd></div>
+      <div><dt>Entidades</dt><dd id="s-entidades">—</dd></div>
+      <div><dt>Contratistas</dt><dd id="s-proveedores">—</dd></div>
+      <div class="cifras__alerta"><dt>Con alerta alta o crítica</dt><dd id="s-alertas">—</dd><dd class="cifras__sub" id="s-valor-riesgo"></dd></div>
+    </dl>
+    <div class="rejilla">
+      <article class="tarjeta tarjeta--ancha">
+        <header class="tarjeta__head"><h2>Contratos firmados por mes</h2></header>
+        <div id="chart-timeline"></div>
+      </article>
+      <article class="tarjeta">
+        <header class="tarjeta__head"><h2>Contratistas con más contratos en alerta</h2><a class="link" id="exp-proveedores" href="#" download>CSV</a></header>
+        <div id="rank-proveedores"></div>
+      </article>
+      <article class="tarjeta">
+        <header class="tarjeta__head"><h2>Entidades con más contratos en alerta</h2><a class="link" id="exp-entidades" href="#" download>CSV</a></header>
+        <div id="rank-entidades"></div>
+      </article>
+      <article class="tarjeta">
+        <header class="tarjeta__head"><h2>Señales más frecuentes</h2></header>
+        <p class="nota">Toca una para ver sus contratos.</p>
+        <div id="chart-reglas"></div>
+      </article>
+      <article class="tarjeta">
+        <header class="tarjeta__head"><h2>Cómo se contrató</h2></header>
+        <p class="nota">Número de contratos por modalidad.</p>
+        <div id="chart-modalidades"></div>
+      </article>
+      <article class="tarjeta">
+        <header class="tarjeta__head"><h2>Entidades con más contratos</h2></header>
+        <div id="chart-entidades"></div>
+      </article>
+      <article class="tarjeta">
+        <header class="tarjeta__head"><h2>Contratistas con más contratos</h2></header>
+        <div id="chart-proveedores"></div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ===================== ESTADO Y RESPALDO ===================== -->
+  <section data-vista="estado" hidden>
+    <header class="titulo"><div><h1>Estado y respaldo</h1><p>Si algo no funciona, aquí se ve qué es y cómo arreglarlo.</p></div></header>
+    <div class="rejilla">
+      <article class="tarjeta tarjeta--ancha">
+        <header class="tarjeta__head"><h2>¿Está todo bien?</h2><button type="button" class="btn btn--small" id="diag-repetir">Revisar otra vez</button></header>
+        <div id="diagnostico"><p class="nota">Revisando…</p></div>
+      </article>
+      <article class="tarjeta">
+        <h2>Copia de respaldo</h2>
+        <p>Guarda tus casos, radicados, lo que vigilas y tus revisiones en un archivo. No incluye los contratos (se vuelven a descargar) ni tus claves.</p>
+        <div class="acciones">
+          <a class="btn btn--primary" id="respaldo-bajar" href="#" download>Descargar respaldo</a>
+          <label class="btn" for="respaldo-archivo">Restaurar un respaldo</label>
+          <input type="file" id="respaldo-archivo" accept=".zip" hidden />
+        </div>
+        <p class="nota" id="respaldo-msg"></p>
+      </article>
+      <article class="tarjeta">
+        <h2>Cargar contratos de un archivo</h2>
+        <p>Si tienes un CSV o JSON de contratos, Vigía lo agrega a tu base y lo revisa.</p>
+        <div class="acciones">
+          <label class="btn" for="f-file">Elegir archivo</label>
+          <input type="file" id="f-file" accept=".csv,.json,.jsonl,.txt" hidden />
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <footer class="pie">
+    <p>Vigía usa los datos abiertos de SECOP II. Las señales son indicios para revisar, no acusaciones contra ninguna persona o entidad, y las guías no reemplazan a un abogado. <button type="button" class="link-btn" data-ir="estado">Estado y respaldo</button></p>
   </footer>
+</main>
 
-</div>
-
-
-<!-- ===================== MODAL DE ALERTAS ===================== -->
+<!-- ===================== VENTANA DE DETALLE ===================== -->
 <div class="modal-overlay" id="alert-modal">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
     <header class="modal__header">
-      <h3 id="modal-title">Alertas del contrato</h3>
-      <button class="modal__close" id="modal-close">&times;</button>
+      <button class="btn btn--small" id="modal-back" type="button" hidden>← Volver</button>
+      <h2 id="modal-title">Contrato</h2>
+      <button class="modal__close" id="modal-close" type="button" aria-label="Cerrar">&times;</button>
     </header>
-    <div class="modal__body" id="modal-body">
-    </div>
+    <div class="modal__body" id="modal-body"></div>
   </div>
 </div>
+<div class="globo" id="globo" role="status" hidden></div>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-<script src="apps.js?v=9"></script>
+<script src="contrato.js?v=10"></script>
+<script src="vistas.js?v=10"></script>
+<script src="apps.js?v=10"></script>
 <script>
-  // Si el navegador sigue usando un apps.js viejo (caché), se avisa en vez de quedarse «Cargando…».
+  // Si el navegador sigue usando un archivo viejo (caché), se avisa en vez de quedarse «Cargando…».
   setTimeout(function () {
-    if (window.VIGIA_JS_VERSION !== "9") document.getElementById("version-banner").hidden = false;
+    if (window.VIGIA_JS_VERSION !== "10") document.getElementById("version-banner").hidden = false;
   }, 3000);
 </script>
 </body>

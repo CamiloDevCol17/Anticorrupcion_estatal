@@ -195,6 +195,11 @@ RULES: dict[str, dict[str, Any]] = {
         "descripcion": "Contrato directo de más de $100 millones por urgencia manifiesta: la contraloría debe revisar si la urgencia era real (arts. 42 y 43 Ley 80 de 1993).",
         "requiere": None,
     },
+    "R30_VALOR_POR_CONFIRMAR": {
+        "nombre": "Valor por confirmar",
+        "descripcion": "El valor publicado es unas mil veces lo pagado, el presupuesto del proceso o cualquier otro contrato de la entidad: suele ser un error al escribirlo (ceros o decimales de más). No se suma en los totales ni se usa para acusar.",
+        "requiere": None,
+    },
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -303,14 +308,16 @@ def _miles(v: float) -> str:
     return f"{v:,.0f}".replace(",", ".")
 
 
-# Marca de los valores de un billón de pesos o más muy por fuera de su grupo: suelen ser ceros de más en SECOP,
-# así que no se suman al «valor en riesgo» del resumen.
-ERROR_DIGITACION = "error de digitación en SECOP"
-
-
-SIN_ERRORES_DE_VALOR = (
-    "NOT EXISTS (SELECT 1 FROM alertas ea WHERE ea.id_contrato = rs.id_contrato "
-    f"AND ea.rule_id = 'R7_VALOR_ATIPICO_ESTADISTICO' AND ea.description LIKE '%{ERROR_DIGITACION}%')")
+# Contratos cuyo valor en SECOP parece mal escrito (R30): no se suman en los totales. Exige el alias «c» de contratos.
+R_VALOR_DUDOSO = "R30_VALOR_POR_CONFIRMAR"
+SIN_ERRORES_DE_VALOR = f"c.id_contrato NOT IN (SELECT id_contrato FROM alertas WHERE rule_id = '{R_VALOR_DUDOSO}')"
+VALOR_SEGURO = f"CASE WHEN {SIN_ERRORES_DE_VALOR} THEN c.valor_del_contrato END"
+# Para ordenar por valor: lo típico son tres ceros de más
+VALOR_ORDEN = f"CASE WHEN {SIN_ERRORES_DE_VALOR} THEN c.valor_del_contrato ELSE c.valor_del_contrato / 1000 END"
+# Reglas que solo repetirían el valor equivocado
+REGLAS_DE_VALOR = frozenset({"R2_VALOR_ATIPICO_DIRECTA", "R6_VALOR_REDONDO", "R7_VALOR_ATIPICO_ESTADISTICO",
+                             "R12_EJECUCION_CORTA_VALOR_ALTO", "R24_ADICION_SUPERA_TOPE", "R24_ADICION_CERCA_TOPE",
+                             "R27_HONORARIOS_ATIPICOS"})
 
 
 def _is_in(modalidad: str | None, options: tuple[str, ...]) -> bool:
@@ -535,6 +542,44 @@ class IrregularityEngine:
                 mad = _median(sorted(abs(x - med) for x in logs))
                 stats[key] = {"median": med, "mad": mad, "n": len(logs)}
         self.context["robust_stats"] = stats
+        self.context["dudosos"] = self._valores_dudosos(conn) if self._rule_enabled(R_VALOR_DUDOSO) else {}
+
+    def _valores_dudosos(self, conn: sqlite3.Connection) -> dict[str, tuple[str, int, str]]:
+        """{id_contrato: (gravedad, puntaje, explicación)} de los valores que parecen mal escritos en SECOP."""
+        mil = lambda veces: 950 <= veces <= 1050 or 9_500 <= veces <= 10_500  # noqa: E731
+        out: dict[str, tuple[str, int, str]] = {}
+        for r in self._stream(conn, "SELECT id_contrato, valor_del_contrato, valor_pagado FROM contratos "
+                                    "WHERE valor_del_contrato >= 500000000 AND valor_pagado > 100000 "
+                                    "AND valor_del_contrato > 900 * valor_pagado"):
+            if mil(r[1] / r[2]):
+                out[r[0]] = ("baja", 5, f"SECOP II dice que vale {_money(r[1])}, pero lo pagado es {_money(r[2])}: unas "
+                                        f"{_miles(round(r[1] / r[2], -3))} veces menos. Casi seguro le sobran ceros al valor.")
+        if self._table_exists(conn, "procesos") and self._columna(conn, "procesos", "cuantia"):
+            for r in self._stream(conn, "SELECT c.id_contrato, c.valor_del_contrato, p.cuantia FROM contratos c "
+                                        "JOIN procesos p ON p.proceso_de_compra = c.proceso_de_compra "
+                                        "WHERE c.valor_del_contrato >= 500000000 AND p.cuantia > 100000 "
+                                        "AND c.valor_del_contrato > 900 * p.cuantia"):
+                if mil(r[1] / r[2]):
+                    out.setdefault(r[0], ("baja", 5, f"SECOP II dice que vale {_money(r[1])}, pero el presupuesto del proceso fue "
+                                                     f"{_money(r[2])}: unas {_miles(round(r[1] / r[2], -3))} veces menos. "
+                                                     "Casi seguro le sobran ceros al valor."))
+        # Un salto enorme frente a todo lo demás que contrata la entidad (hasta 3 contratos por encima del salto)
+        filas = self._stream(
+            conn, """SELECT nombre_entidad, id_contrato, valor_del_contrato FROM contratos
+                     WHERE valor_del_contrato > 0 AND nombre_entidad IN
+                           (SELECT nombre_entidad FROM contratos WHERE valor_del_contrato >= 3000000000)
+                     ORDER BY nombre_entidad, valor_del_contrato DESC""")
+        for _entidad, grupo in itertools.groupby(filas, key=lambda r: r[0]):
+            valores = [r for r in grupo if r[1] not in out]
+            for i in range(min(3, len(valores) - 12)):
+                siguiente = valores[i + 1][2]
+                if valores[i][2] >= 3_000_000_000 and valores[i][2] >= 30 * siguiente:
+                    for r in valores[: i + 1]:
+                        out[r[1]] = ("media", 15, f"SECOP II dice que vale {_money(r[2])}: {_miles(r[2] / siguiente)} veces el siguiente "
+                                                  f"contrato más grande de esta entidad ({_money(siguiente)}). O le sobran ceros, o está "
+                                                  "fuera de toda proporción: confírmalo en SECOP II antes que nada.")
+                    break
+        return out
 
     # -- reglas ------------------------------------------------------------
 
@@ -621,15 +666,18 @@ class IrregularityEngine:
             SELECT * FROM (
                 SELECT id_contrato, proveedor_adjudicado,
                        COUNT(*) OVER w AS n,
-                       SUM(COALESCE(valor_del_contrato,0)) OVER w AS v,
+                       SUM(valor) OVER w AS v,
                        COUNT(*) OVER (PARTITION BY nombre_entidad) AS n_ent,
-                       SUM(COALESCE(valor_del_contrato,0)) OVER (PARTITION BY nombre_entidad) AS v_ent
-                FROM contratos
-                WHERE proveedor_key IS NOT NULL
+                       SUM(valor) OVER (PARTITION BY nombre_entidad) AS v_ent
+                FROM (SELECT id_contrato, proveedor_adjudicado, nombre_entidad, proveedor_key,
+                             CASE WHEN id_contrato IN (SELECT value FROM json_each(?)) THEN 0
+                                  ELSE COALESCE(valor_del_contrato, 0) END AS valor
+                      FROM contratos WHERE proveedor_key IS NOT NULL)
                 WINDOW w AS (PARTITION BY nombre_entidad, proveedor_key)
             )
             WHERE n > 5 OR (n_ent >= 10 AND n >= 3 AND v_ent > 0 AND v * 1.0 / v_ent >= 0.4)
             """,
+            (json.dumps(list(self.context.get("dudosos", {}))),),
         ):
             share = (r["v"] / r["v_ent"]) if r["v_ent"] else 0
             if r["n"] > 10 or share >= 0.4:
@@ -685,7 +733,6 @@ class IrregularityEngine:
                     r[0], "R7_VALOR_ATIPICO_ESTADISTICO", sev, score,
                     f"Vale {_money(valor)}: {_miles(10 ** (math.log10(valor) - s['median']))} veces la mediana de los "
                     f"{_miles(s['n'])} contratos comparables (misma modalidad y tipo)."
-                    + (f" Un valor así puede ser un {ERROR_DIGITACION}: confirmarlo primero." if valor >= 1e12 else ""),
                 ))
         return out
 
@@ -1323,6 +1370,9 @@ class IrregularityEngine:
             )
         ]
 
+    def _check_rule_30(self, conn):
+        return [self._alert(cid, R_VALOR_DUDOSO, *datos) for cid, datos in self.context.get("dudosos", {}).items()]
+
     # -- orquestación ------------------------------------------------------
 
     def rule_checks(self) -> list[tuple[str, Callable]]:
@@ -1341,7 +1391,7 @@ class IrregularityEngine:
             ("R23_CONVENIO_PERIODO_ELECTORAL", self._check_rule_23), ("R24_ADICION_SUPERA_TOPE", self._check_rule_24),
             ("R25_SUPERVISOR_CONTRATISTA", self._check_rule_25), ("R26_VENCIDO_SIN_CERRAR", self._check_rule_26),
             ("R27_HONORARIOS_ATIPICOS", self._check_rule_27), ("R28_OFERENTE_UNICO_REITERADO", self._check_rule_28),
-            ("R29_URGENCIA_MANIFIESTA", self._check_rule_29),
+            ("R29_URGENCIA_MANIFIESTA", self._check_rule_29), (R_VALOR_DUDOSO, self._check_rule_30),
         ]
         return [(rid, fn) for rid, fn in mapping if self._rule_enabled(rid)]
 
@@ -1362,7 +1412,8 @@ class IrregularityEngine:
             per_rule: dict[str, int] = {}
             for i, (rid, fn) in enumerate(checks):
                 self.progress.update(step=rid, done=i)
-                found = fn(conn)
+                dudosos = self.context["dudosos"]
+                found = [a for a in fn(conn) if not (a["id_contrato"] in dudosos and a["rule_id"] in REGLAS_DE_VALOR)]
                 per_rule[rid] = len(found)
                 all_alerts.extend(found)
             self.progress.update(step="guardando", done=len(checks))
@@ -1392,7 +1443,8 @@ class IrregularityEngine:
             risk_rows = []
             for cid, items in per_contract.items():
                 score = combine_scores([a["score"] for a in items])
-                priority = round(score * math.log10(max(valores.get(cid, 0), 10)), 1)
+                valor = valores.get(cid, 0) / (1000 if cid in self.context["dudosos"] else 1)
+                priority = round(score * math.log10(max(valor, 10)), 1)
                 rules = ",".join(sorted(a["rule_id"] for a in items))
                 risk_rows.append((cid, score, risk_level(score), len(items), now, priority, rules))
 

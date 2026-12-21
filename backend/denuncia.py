@@ -27,6 +27,7 @@ from urllib.parse import quote
 
 import capturas
 import revision
+from irregularity_engine import R_VALOR_DUDOSO
 from legal import AUTORIDAD_TEXTO, LEGAL, es_territorial
 from revision import norm
 
@@ -84,7 +85,8 @@ def contexto(contrato: dict[str, Any], alertas: list[dict[str, Any]] | None = No
         documentos += [f for f in rev.get("faltantes") or [] if isinstance(f, str)]
     for a in alertas or []:
         legal = LEGAL.get(a.get("rule_id"), {})
-        if legal.get("solidez") == "debil" and hallazgos:
+        dudoso = a.get("rule_id") == R_VALOR_DUDOSO
+        if legal.get("solidez") == "debil" and hallazgos and not dudoso:
             continue  # los indicios débiles no diluyen una denuncia que ya tiene pruebas documentales
         hallazgos.append({
             "titulo": a.get("rule_name") or a.get("rule_id"), "severidad": "media" if legal.get("solidez") == "fuerte" else "baja",
@@ -92,6 +94,7 @@ def contexto(contrato: dict[str, Any], alertas: list[dict[str, Any]] | None = No
             "norma": "; ".join(legal.get("normas", [])[:2]), "pregunta": (legal.get("preguntas") or [""])[0], "origen": "datos",
             "evidencia": [{"documento": "Datos abiertos de SECOP II (datos.gov.co)", "pagina": None, "fragmento": a.get("description"),
                            "verificada": None}],
+            "aclaracion": dudoso,
         })
         documentos += legal.get("documentos", [])
     for sn in (expediente or {}).get("senales") or []:
@@ -106,6 +109,8 @@ def contexto(contrato: dict[str, Any], alertas: list[dict[str, Any]] | None = No
             "evidencia": [{"documento": "Expediente del contrato en SECOP II (datos abiertos)", "pagina": None,
                            "fragmento": sn.get("detalle"), "verificada": None}],
         })
+    if all(h.get("aclaracion") for h in hallazgos):
+        hallazgos = []  # un valor mal escrito se pide corregir; no es un hecho para denunciar
     hallazgos.sort(key=lambda h: (_ORDEN_SEV.get(h.get("severidad"), 3), 0 if h.get("origen") == "ia" else 1))
     preguntas += [h["pregunta"] for h in hallazgos if h.get("pregunta")]
     return {
@@ -232,6 +237,7 @@ def resumen_json(ctx: dict[str, Any]) -> dict[str, Any]:
         "id_contrato": ctx["contrato"].get("id_contrato"),
         "nivel": ctx["nivel"], "con_ia": ctx["con_ia"], "revision_id": ctx["revision_id"],
         "hallazgos": [{"titulo": h["titulo"], "severidad": h.get("severidad"), "origen": h.get("origen")} for h in ctx["hallazgos"]],
+        "con_citas": any(e.get("pagina") for h in ctx["hallazgos"] for e in h.get("evidencia") or []),
         "preguntas": ctx["preguntas"], "documentos": ctx["documentos"],
         "destinatarios": [{**d, "correo": correo(ctx, d)} for d in dests],
     }

@@ -20,7 +20,7 @@ from collections import OrderedDict, defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from irregularity_engine import RULES
+from irregularity_engine import R_VALOR_DUDOSO, RULES, VALOR_SEGURO
 from legal import AUTORIDADES, DOCUMENTOS_BASE, LEGAL, SOLIDEZ_ORDEN, contraloria_sugerida
 
 STRONG_RULES = [r for r, v in LEGAL.items() if v["solidez"] == "fuerte"]
@@ -141,7 +141,7 @@ def _group(rows: list[sqlite3.Row]) -> "OrderedDict[str, dict[str, Any]]":
             g["documento_proveedor"] = ", ".join(docs)
             g["red"] = True
         g["num_contratos"] = len(g["contratos"])
-        g["valor_total"] = sum(c["valor_del_contrato"] or 0 for c in g["contratos"])
+        g["valor_total"] = sum(c["valor_del_contrato"] or 0 for c in g["contratos"] if R_VALOR_DUDOSO not in (c["rules"] or ""))
         g["riesgo_max"] = max(c["total_score"] or 0 for c in g["contratos"])
         g["prioridad"] = round(sum(c["priority"] or 0 for c in g["contratos"][:20]), 1)
         rules = {r for c in g["contratos"] for r in (c["rules"] or "").split(",") if r}
@@ -304,16 +304,16 @@ def _completar(conn: sqlite3.Connection, case: dict[str, Any]) -> None:
 
     # Contexto: peso del proveedor en la entidad y alcance del proveedor
     ent = conn.execute(
-        "SELECT COUNT(*) n, COALESCE(SUM(valor_del_contrato),0) v FROM contratos WHERE nombre_entidad IS ?", (case["entidad"],)
+        f"SELECT COUNT(*) n, COALESCE(SUM({VALOR_SEGURO}),0) v FROM contratos c WHERE c.nombre_entidad IS ?", (case["entidad"],)
     ).fetchone()
     cond, param = _key_condition(case["proveedor_key"])
     prov = conn.execute(
-        f"""SELECT COUNT(*) n, COALESCE(SUM(valor_del_contrato),0) v, COUNT(DISTINCT nombre_entidad) e
+        f"""SELECT COUNT(*) n, COALESCE(SUM({VALOR_SEGURO}),0) v, COUNT(DISTINCT nombre_entidad) e
             FROM contratos c WHERE {cond}""",
         (param,),
     ).fetchone()
     pair_all = conn.execute(
-        f"""SELECT COUNT(*) n, COALESCE(SUM(valor_del_contrato),0) v FROM contratos c
+        f"""SELECT COUNT(*) n, COALESCE(SUM({VALOR_SEGURO}),0) v FROM contratos c
             WHERE c.nombre_entidad IS ? AND {cond}""",
         (case["entidad"], param),
     ).fetchone()
@@ -378,6 +378,7 @@ def _completar(conn: sqlite3.Connection, case: dict[str, Any]) -> None:
         "autoridades": autoridades,
         "ruta": ruta,
         "resumen": _narrativa(case, hallazgos, contexto),
+        "resumen_corto": _narrativa(case, [], contexto),
         "vence_respuesta": vence.isoformat(),
         "contraloria_sugerida": contraloria_sugerida(case["entidad"], case["departamento"]),
         "revision_documental": revision_documental,

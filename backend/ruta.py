@@ -20,7 +20,11 @@ import casos
 import escalamiento
 import seguimiento
 from docgen import fecha_larga
+from irregularity_engine import R_VALOR_DUDOSO
 from legal import AUTORIDADES, contraloria_sugerida, es_territorial
+
+# Lo que se puede pedir de cualquier contrato. Denunciar o demandar exige que haya al menos un hallazgo.
+SIN_HALLAZGOS = {"peticion_entidad", "tutela", "insistencia", "queja_no_respuesta"}
 
 QUE_HACE = {
     "contraloria": ("Cuida la plata pública.", "Puede investigar si se perdió dinero y ordenar que lo devuelvan."),
@@ -28,6 +32,11 @@ QUE_HACE = {
     "fiscalia": ("Investiga delitos.", "Es para hechos graves con pruebas: por ejemplo, contratos sin requisitos legales o plata desviada."),
     "sic": ("Protege la competencia.", "Investiga cuando varias empresas se ponen de acuerdo para ganar contratos."),
 }
+
+
+def hay_hechos(case: dict[str, Any]) -> bool:
+    """Un valor que parece mal escrito se pide corregir; por sí solo no es un hecho para denunciar o demandar."""
+    return any(h["regla"] != R_VALOR_DUDOSO for h in case.get("hallazgos") or [])
 
 
 def _f(iso: str | None) -> str:
@@ -138,6 +147,21 @@ def construir(conn: sqlite3.Connection, id_contrato: str, hoy: date | None = Non
             ],
         },
     ]
+    if not hay_hechos(case):
+        # Sin hallazgos no hay denuncia que escribir: primero se piden los documentos.
+        por_valor = bool(case["hallazgos"])
+        pasos[0]["texto"] = ("Un derecho de petición es una carta que la entidad está obligada a responder. Vigía ya la escribió: "
+                             + ("pregunta cuál es el valor real y pide que corrijan SECOP II." if por_valor
+                                else "pide el contrato, los pagos y los informes de supervisión."))
+        pasos[2].update(titulo="Denuncia, si encuentras algo", anonima=False,
+                        texto=("El valor parece un error al escribirlo en SECOP II: eso se pide corregir, no se denuncia. "
+                               if por_valor else "Vigía no encontró señales de alerta en este contrato. ") +
+                              "Si al leer la respuesta o los documentos encuentras algo, "
+                              "cuéntaselo con tus palabras a estas autoridades. También puedes pedir que no revelen tu nombre.")
+        for a in pasos[2]["autoridades"]:
+            a["documento"] = None
+        for d in pasos[3]["demandas"]:
+            d["acciones"] = [x for x in d["acciones"] if x["documento"] in SIN_HALLAZGOS]
     for p in pasos:
         p["estado"] = "hecho" if p["n"] < ahora else "ahora" if p["n"] == ahora else "despues"
     municipio = c.get("municipio") or "tu municipio"

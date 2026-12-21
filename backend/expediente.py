@@ -192,7 +192,10 @@ def analizar(datos: dict[str, Any], id_contrato: str, hoy: date | None = None,
     ev(inicio, "Inicio", "antes de la firma" if inicio and firma and inicio < firma else "",
        alerta=bool(inicio and firma and inicio < firma))
     for s in datos.get("suspensiones") or []:
-        ev(s.get("fecha_de_aprobacion") or s.get("fecha_de_creacion"), "Suspensión", str(s.get("tipo") or "")[:80])
+        tipo = str(s.get("tipo") or "").strip()
+        reanuda = "reanud" in tipo.lower()
+        ev(s.get("fecha_de_aprobacion") or s.get("fecha_de_creacion"), "Se reanudó" if reanuda else "Suspensión",
+           "" if reanuda or tipo.lower().startswith("suspensi") else tipo[:80])
     mods = [m for m in datos.get("modificaciones") or [] if _d(m.get("fecha_de_aprobacion"))]
     if mods:
         ultima = max(mods, key=lambda m: m["fecha_de_aprobacion"])

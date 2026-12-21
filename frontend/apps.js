@@ -1,39 +1,28 @@
 // =====================================================================
-// VIGÍA — lógica del dashboard
-// Consume la API FastAPI (backend/api.py): fichas resumen, cola de revisión
-// priorizada, rankings de riesgo, gráficas (Chart.js), tabla paginada,
-// detalle de hallazgos, importación de archivos y sincronización con progreso.
+// VIGÍA — base del panel: conexión, filtros, casos, revisión de documentos,
+// denuncia, lote y eventos. contrato.js y vistas.js se cargan antes.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "9"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "10"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
-const COLORS = {
-  gold: "#B9922F",
-  rust: "#B33F32",
-  slate: "#96A0AC",
-  paper: "#ECE6D6",
-  gridLine: "#2A333F",
-};
-
-const CHART_PALETTE = ["#B9922F", "#B33F32", "#6E9C6B", "#7A8FB0", "#C77D3C", "#8C6FA8"];
-const LEVEL_LABEL = { critico: "Crítico", alto: "Alto", medio: "Medio", bajo: "Bajo", sin_alertas: "Sin alertas" };
+const LEVEL_LABEL = { critico: "Alerta crítica", alto: "Alerta alta", medio: "Alerta media", bajo: "Alerta baja", sin_alertas: "Sin alertas" };
 
 const state = {
   page: 1,
-  pageSize: 25,
-  timelineGroup: "day",
+  pageSize: 15,
   filters: emptyFilters(),
-  charts: {},
   rules: {},
-  modalBack: null,
+  pila: [], // ventanas anteriores, para el botón «Volver»
+  ventana: null,
+  peticionario: {},
   pollTimer: null,
   iaEstado: null,
 };
 
 function emptyFilters() {
-  return { q: "", departamento: "", municipio: "", modalidad: "", fechaInicio: "", fechaFin: "", nivel: "", regla: "", orden: "prioridad" };
+  return { q: "", departamento: "", municipio: "", modalidad: "", fechaInicio: "", fechaFin: "", nivel: "critico,alto", regla: "", orden: "prioridad" };
 }
 
 // ---------------------------------------------------------------------
@@ -45,9 +34,9 @@ const fmtCOP = (value) =>
 
 const fmtCOPShort = (value) => {
   const v = value || 0;
-  if (v >= 1e12) return `$${(v / 1e12).toFixed(1)} billones`;
-  if (v >= 1e9) return `$${(v / 1e9).toFixed(1)} mil M`;
-  if (v >= 1e6) return `$${(v / 1e6).toFixed(0)} M`;
+  const n = (x, d) => new Intl.NumberFormat("es-CO", { maximumFractionDigits: d }).format(x);
+  if (Math.abs(v) >= 1e12) return `$${n(v / 1e12, 1)} billones`;
+  if (Math.abs(v) >= 1e6) return `$${n(v / 1e6, v < 1e7 ? 1 : 0)} millones`;
   return fmtCOP(v);
 };
 
@@ -94,20 +83,10 @@ function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function riskBadge(level, score, id) {
+function riskBadge(level, score) {
   const lvl = level || "sin_alertas";
-  const label = LEVEL_LABEL[lvl] || lvl;
-  const txt = lvl === "sin_alertas" ? label : `${label} · ${Math.round(score || 0)}`;
-  const data = id && lvl !== "sin_alertas" ? ` data-alerts="${escapeHtml(id)}"` : "";
-  return `<span class="risk-badge risk-badge--${lvl}"${data}>${txt}</span>`;
-}
-
-function ruleChips(rules) {
-  if (!rules) return "";
-  return rules
-    .split(",")
-    .map((r) => `<span class="rule-chip" title="${escapeHtml(state.rules[r]?.descripcion || "")}">${escapeHtml(state.rules[r]?.nombre || r)}</span>`)
-    .join("");
+  const puntos = lvl === "sin_alertas" ? "" : ` title="${Math.round(score || 0)} puntos. Suma lo que pesa cada señal."`;
+  return `<span class="nivel-alerta nivel-alerta--${escapeHtml(lvl)}"${puntos}>${escapeHtml(LEVEL_LABEL[lvl] || lvl)}</span>`;
 }
 
 // ---------------------------------------------------------------------
@@ -130,16 +109,16 @@ async function checkHealth() {
       const res = await fetch(`${base}/api/health`);
       if (res.ok && (await res.json()).status === "ok") {
         API_BASE = base;
-        el.className = "masthead__status is-ok";
-        text.textContent = "Conectado a secop.db";
+        el.className = "conexion is-ok";
+        text.textContent = "Conectado";
         return;
       }
     } catch (e) {
       /* siguiente candidato */
     }
   }
-  el.className = "masthead__status is-error";
-  text.textContent = "Sin conexión a la API — revisa que uvicorn esté corriendo";
+  el.className = "conexion is-error";
+  text.textContent = "Vigía no está encendida";
   throw new Error("API desconectada");
 }
 
@@ -156,10 +135,9 @@ async function loadSummary() {
   document.getElementById("s-proveedores").textContent = fmtNum(s.num_proveedores);
   const lv = irr.by_risk_level || {};
   document.getElementById("s-alertas").textContent = fmtNum((lv.alto || 0) + (lv.critico || 0));
-  badge("badge-riesgo", (lv.alto || 0) + (lv.critico || 0) ? fmtNum((lv.alto || 0) + (lv.critico || 0)) : "");
-  document.getElementById("s-valor-riesgo").textContent = `${fmtCOPShort(irr.valor_en_riesgo_alto)} comprometidos · ${fmtNum(lv.critico || 0)} críticos`;
+  document.getElementById("s-valor-riesgo").textContent = `Suman ${fmtCOPShort(irr.valor_en_riesgo_alto)}`;
   if (irr.last_scan) {
-    document.getElementById("last-scan").textContent = `Último análisis: ${new Date(irr.last_scan + "Z").toLocaleString("es-CO")}`;
+    document.getElementById("last-scan").textContent = `· Último análisis: ${new Date(irr.last_scan + "Z").toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" })}`;
   }
   loadRulesChart(irr.by_rule || {});
 }
@@ -171,89 +149,13 @@ async function loadSummary() {
 async function loadRules() {
   const rules = await apiGet("/api/reglas");
   const sel = document.getElementById("f-regla");
-  rules.forEach((r) => {
-    state.rules[r.id] = r;
-    const opt = document.createElement("option");
-    opt.value = r.id;
-    opt.textContent = r.nombre;
-    sel.appendChild(opt);
-  });
-}
-
-function loadRulesChart(byRule) {
-  const entries = Object.entries(byRule).sort((a, b) => b[1] - a[1]);
-  upsertChart("reglas", document.getElementById("chart-reglas"), {
-    type: "bar",
-    data: {
-      labels: entries.map(([k]) => truncate(state.rules[k]?.nombre || k, 34)),
-      datasets: [{ data: entries.map(([, v]) => v), backgroundColor: COLORS.rust }],
-    },
-    options: {
-      ...baseGridOptions,
-      indexAxis: "y",
-      maintainAspectRatio: false,
-      onClick: (_evt, els) => {
-        if (!els.length) return;
-        const ruleId = entries[els[0].index][0];
-        document.getElementById("f-regla").value = ruleId;
-        applyFilters();
-        mostrarVista("expedientes");
-      },
-    },
-  });
-}
-
-async function loadQueue() {
-  const tbody = document.getElementById("queue-body");
-  const params = { ...baseFilterParams(), nivel: state.filters.nivel, regla: state.filters.regla, orden: "prioridad", limit: 15 };
-  const rows = await apiGet(`/api/riesgo/contratos${buildQuery(params)}`);
-  if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="empty">Sin contratos con alertas para estos filtros (¿ya se ejecutó el análisis?).</td></tr>`;
-    return;
-  }
-  tbody.innerHTML = rows
-    .map(
-      (r) => `
-      <tr class="is-clickable" data-alerts="${escapeHtml(r.id_contrato)}">
-        <td>${riskBadge(r.risk_level, r.risk_score, r.id_contrato)}</td>
-        <td>${escapeHtml(truncate(r.nombre_entidad, 38))}</td>
-        <td>${escapeHtml(truncate(r.proveedor_adjudicado, 32))}</td>
-        <td class="num">${fmtCOP(r.valor_del_contrato)}</td>
-        <td class="reasons">${escapeHtml(truncate((r.alertas || []).map((a) => a.description).join(" · "), 150))}</td>
-      </tr>`
-    )
-    .join("");
-}
-
-function rankRows(rows, tbodyId, filterKey) {
-  const tbody = document.getElementById(tbodyId);
-  if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="3" class="empty">Sin datos</td></tr>`;
-    return;
-  }
-  tbody.innerHTML = rows
-    .map(
-      (r) => `
-      <tr class="is-clickable" data-search="${escapeHtml(filterKey === "proveedor" ? r.clave : r.nombre)}">
-        <td title="${escapeHtml(r.nombre)}">${escapeHtml(truncate(r.nombre, 34))}<br><small style="color:var(--slate)">${fmtNum(r.num_contratos)} contratos · riesgo prom. ${r.riesgo_promedio}</small></td>
-        <td class="num">${fmtNum(r.contratos_riesgo_alto)}</td>
-        <td class="num">${fmtCOPShort(r.valor_riesgo_alto)}</td>
-      </tr>`
-    )
-    .join("");
-}
-
-async function loadRankings() {
-  const qs = buildQuery({ ...baseFilterParams(), limit: 10 });
-  const [provs, ents] = await Promise.all([apiGet(`/api/riesgo/proveedores${qs}`), apiGet(`/api/riesgo/entidades${qs}`)]);
-  rankRows(provs, "rank-proveedores", "proveedor");
-  rankRows(ents, "rank-entidades", "entidad");
+  rules.forEach((r) => (state.rules[r.id] = r));
+  rules.filter((r) => r.alertas).sort((a, b) => a.sencillo.localeCompare(b.sencillo, "es")).forEach((r) => sel.add(new Option(r.sencillo, r.id)));
 }
 
 function updateExportLinks() {
   const base = baseFilterParams();
-  document.getElementById("exp-contratos").href = `${API_BASE}/api/export/contratos.csv${buildQuery({ ...base, nivel: state.filters.nivel || "alto,critico", regla: state.filters.regla })}`;
-  document.getElementById("exp-todos").href = `${API_BASE}/api/export/contratos.csv${buildQuery({ ...base, nivel: state.filters.nivel === "sin_alertas" ? "" : state.filters.nivel, regla: state.filters.regla, orden: state.filters.orden, limit: 100000 })}`;
+  document.getElementById("exp-todos").href = `${API_BASE}/api/export/contratos.csv${buildQuery({ ...base, nivel: state.filters.nivel || "todos", regla: state.filters.regla, orden: state.filters.orden, limit: 100000 })}`;
   document.getElementById("exp-proveedores").href = `${API_BASE}/api/export/proveedores.csv${buildQuery(base)}`;
   document.getElementById("exp-entidades").href = `${API_BASE}/api/export/entidades.csv${buildQuery(base)}`;
 }
@@ -270,33 +172,39 @@ const AUT_LABEL = {
   transparencia: "Sec. Transparencia",
 };
 const DOC_LABEL = {
-  peticion_entidad: "1 · Petición a la entidad",
-  solicitud_contraloria: "Solicitud a Contraloría",
-  solicitud_procuraduria: "Queja a Procuraduría",
-  solicitud_sic: "Queja a la SIC (colusión)",
-  solicitud_fiscalia: "Denuncia a Fiscalía",
-  solicitud_transparencia: "Reporte a Sec. Transparencia",
+  peticion_entidad: "Pedir explicaciones a la entidad",
+  solicitud_contraloria: "Denuncia a la Contraloría",
+  solicitud_procuraduria: "Queja a la Procuraduría",
+  solicitud_sic: "Queja a la SIC (acuerdos entre empresas)",
+  solicitud_fiscalia: "Denuncia a la Fiscalía",
+  solicitud_transparencia: "Reporte a la Secretaría de Transparencia",
 };
 
 function peticionario() {
-  const data = {};
-  document.querySelectorAll("[data-pet]").forEach((el) => {
-    if (el.value.trim()) data[el.dataset.pet] = el.value.trim();
-  });
-  return data;
+  return Object.fromEntries(Object.entries(state.peticionario).filter(([, v]) => v));
 }
 
+const CAMPOS_PET = [["nombre", "Nombre completo", "name"], ["cedula", "Cédula", "off"], ["ciudad", "Ciudad", "address-level2"], ["correo", "Correo", "email"], ["direccion", "Dirección", "street-address"], ["telefono", "Teléfono", "tel"]];
+
 function loadPeticionario() {
-  let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem("VIGIA_PETICIONARIO") || "{}");
+    state.peticionario = JSON.parse(localStorage.getItem("VIGIA_PETICIONARIO") || "{}") || {};
   } catch (e) {
-    saved = {};
+    state.peticionario = {};
   }
-  document.querySelectorAll("[data-pet]").forEach((el) => {
-    el.value = saved[el.dataset.pet] || "";
-    el.addEventListener("change", () => localStorage.setItem("VIGIA_PETICIONARIO", JSON.stringify(peticionario())));
+  document.addEventListener("input", (e) => {
+    const campo = e.target.dataset && e.target.dataset.pet;
+    if (!campo) return;
+    state.peticionario[campo] = e.target.value.trim();
+    localStorage.setItem("VIGIA_PETICIONARIO", JSON.stringify(state.peticionario));
+    document.querySelectorAll(`[data-pet="${campo}"]`).forEach((el) => el !== e.target && (el.value = e.target.value));
   });
+}
+
+// Cualquier bloque [data-pet-campos] se llena con los campos del firmante
+function camposPeticionario(el) {
+  el.innerHTML = `<div class="pet-grid">${CAMPOS_PET.map(([k, t, auto]) => `<label class="campo"><span>${t}</span><input data-pet="${k}" autocomplete="${auto}" value="${escapeHtml(state.peticionario[k] || "")}" /></label>`).join("")}</div>
+    <p class="nota">Se guardan solo en este navegador. Si los dejas vacíos, la carta sale con esos espacios en amarillo para llenarlos a mano.</p>`;
 }
 
 async function downloadPost(path, body, fallbackName) {
@@ -330,10 +238,10 @@ function docTypesFor(autoridades) {
 const ESTADOS = {
   nuevo: "Sin revisar",
   en_revision: "En revisión",
-  descartado: "Descartado (falso positivo)",
-  peticion_radicada: "Petición radicada",
+  descartado: "Descartado (no era un problema)",
+  peticion_radicada: "Petición enviada",
   respuesta_recibida: "Respuesta recibida",
-  escalado: "Radicado ante órgano de control",
+  escalado: "Denuncia enviada",
   cerrado: "Cerrado",
 };
 
@@ -371,23 +279,29 @@ async function loadSeguimiento() {
       .slice(0, 5)
       .map(
         (a) =>
-          `<li><button class="link-btn" data-caso="${escapeHtml(a.case_id)}">${escapeHtml(truncate(a.entidad, 40))} → ${escapeHtml(truncate(a.proveedor, 40))}</button>
+          `<li><button class="link-btn" data-caso="${escapeHtml(a.case_id)}">${escapeHtml(truncate(nombreLegible(a.entidad), 40))} y ${escapeHtml(truncate(nombreLegible(a.proveedor), 40))}</button>
            ${a.vencido ? `<span class="estado estado--vencido">venció el ${fmtDate(a.fecha_vence)}</span>` : `<span class="estado">vence el ${fmtDate(a.fecha_vence)}</span>`}
            ${a.radicado_numero ? `<span class="caso__meta">radicado ${escapeHtml(a.radicado_numero)}</span>` : ""}</li>`
       )
       .join("");
+    if (!r.en_curso && !r.vencidos && !Object.values(n).some(Boolean)) {
+      box.innerHTML = "";
+      return;
+    }
     box.innerHTML = `
-      <div class="seg-chips">
-        <span class="seg-label">Mi seguimiento:</span>
-        ${chip("en_curso", "en curso", r.en_curso)}
-        ${chip("peticion_radicada", "peticiones radicadas", n.peticion_radicada || 0)}
-        ${chip("respuesta_recibida", "con respuesta", n.respuesta_recibida || 0)}
-        ${chip("escalado", "ante órganos de control", n.escalado || 0)}
-        ${chip("vencidos", "plazos vencidos", r.vencidos, r.vencidos ? "seg-chip--alerta" : "")}
-        ${chip("descartado", "descartados", n.descartado || 0)}
-        <a class="btn btn--small btn--ghost" href="${API_BASE}/api/seguimiento.csv">Exportar seguimiento (CSV)</a>
-      </div>
-      ${alertas ? `<ul class="seg-alertas">${alertas}</ul>` : ""}`;
+      <div class="tarjeta">
+        <header class="tarjeta__head"><h2>Lo que has enviado</h2>
+          <span class="acciones"><a class="link" href="${API_BASE}/api/seguimiento.ics" title="Agrega los plazos a Google Calendar, Outlook o el celular">Plazos a mi calendario</a>
+          <a class="link" href="${API_BASE}/api/seguimiento.csv">Excel (CSV)</a></span></header>
+        <div class="seg-chips">
+          ${chip("peticion_radicada", "esperando respuesta", n.peticion_radicada || 0)}
+          ${chip("vencidos", "con el plazo vencido", r.vencidos, r.vencidos ? "seg-chip--alerta" : "")}
+          ${chip("respuesta_recibida", "respondidas", n.respuesta_recibida || 0)}
+          ${chip("escalado", "denuncias enviadas", n.escalado || 0)}
+          ${chip("descartado", "descartados", n.descartado || 0)}
+        </div>
+        ${alertas ? `<ul class="seg-alertas">${alertas}</ul>` : ""}
+      </div>`;
   } catch (err) {
     box.innerHTML = "";
   }
@@ -397,48 +311,44 @@ async function loadCasos() {
   const box = document.getElementById("casos-list");
   const solidez = document.getElementById("casos-solidez").value;
   const estado = document.getElementById("casos-estado").value;
-  box.innerHTML = `<p class="panel__note">Cargando casos…</p>`;
+  box.innerHTML = `<p class="nota"><span class="spinner"></span> Cargando casos…</p>`;
   loadSeguimiento();
   let cases;
   try {
     cases = await apiGet(`/api/casos${buildQuery({ ...baseFilterParams(), limit: 15, solidez_min: solidez, estado })}`);
   } catch (err) {
-    box.innerHTML = `<p class="panel__note">No se pudieron cargar los casos: ${escapeHtml(err.message)}</p>`;
+    box.innerHTML = `<p class="nota">No se pudieron cargar los casos: ${escapeHtml(err.message)}</p>`;
     return;
   }
   if (estado === "activos") badge("badge-casos", cases.length ? String(cases.length) + (cases.length >= 15 ? "+" : "") : "");
   if (!cases.length) {
     const msg = estado === "activos" || estado === "todos" ? "No hay casos con estos filtros (¿ya se ejecutó el análisis?)." : "No hay casos en este estado.";
-    box.innerHTML = `<p class="panel__note">${msg}</p>`;
+    box.innerHTML = `<p class="nota">${msg}</p>`;
     return;
   }
   box.innerHTML = cases
     .map(
-      (c, i) => `
-    <div class="caso caso--${c.solidez}${c.seguimiento && c.seguimiento.estado === "descartado" ? " caso--descartado" : ""}">
-      <div class="caso__head">
-        <p class="caso__title">${String(i + 1).padStart(2, "0")}. ${escapeHtml(c.entidad)} → ${escapeHtml(truncate(c.proveedor, 70))}</p>
-        <span class="caso__meta"><span class="solidez solidez--${c.solidez}">evidencia ${c.solidez}</span> · ${fmtNum(c.num_contratos)} contrato(s) · ${fmtCOP(c.valor_total)}</span>
-      </div>
-      <p class="caso__estado">${estadoBadge(c.seguimiento)}</p>
-      <p class="caso__resumen">${escapeHtml(c.resumen)}</p>
-      <div>${c.reglas.map((r) => `<span class="rule-chip">${escapeHtml(r.nombre)}</span>`).join("")}</div>
-      <div class="caso__actions">
-        <button class="btn btn--small btn--primary" data-revisar="${escapeHtml(c.contratos_ids[0])}" data-revisar-caso="${c.id}" title="Revisar los documentos del contrato principal y denunciarlo">Revisar y denunciar</button>
-        <button class="btn btn--small" data-caso="${c.id}">Ver caso y seguimiento</button>
+      (c) => `
+    <article class="caso caso--${c.solidez}${c.seguimiento && c.seguimiento.estado === "descartado" ? " caso--descartado" : ""}">
+      <p class="contrato__meta"><span class="solidez solidez--${c.solidez}">Evidencia ${c.solidez}</span> ${c.seguimiento ? estadoBadge(c.seguimiento) : ""} <span>${fmtNum(c.num_contratos)} contrato${c.num_contratos === 1 ? "" : "s"} por <strong title="${fmtCOP(c.valor_total)}">${fmtCOPShort(c.valor_total)}</strong></span></p>
+      <h3><button type="button" data-caso="${c.id}">${escapeHtml(truncate(nombreLegible(c.entidad), 80))} y ${escapeHtml(truncate(nombreLegible(c.proveedor), 80))}</button></h3>
+      <ul class="senales">${c.reglas.slice(0, 5).map((r) => `<li>${escapeHtml(tituloRegla(r.id))}</li>`).join("")}${c.reglas.length > 5 ? `<li class="senales__mas">y ${c.reglas.length - 5} más</li>` : ""}</ul>
+      <div class="acciones">
+        <button class="btn btn--small btn--primary" type="button" data-caso="${c.id}">Ver el caso y actuar</button>
+        <button class="btn btn--small" type="button" data-alerts="${escapeHtml(c.contratos_ids[0])}" data-pestana="actuar">Ruta del contrato principal</button>
         <details class="menu-docs">
-          <summary class="btn btn--small btn--ghost">Documentos Word ▾</summary>
+          <summary class="btn btn--small">Cartas en Word ▾</summary>
           <div class="menu-docs__lista">${docTypesFor(c.autoridades)
-            .map((t) => `<button class="btn btn--small btn--ghost" data-doc="${t}" data-caso-doc="${c.id}">${DOC_LABEL[t]} (.docx)</button>`)
+            .map((t) => `<button class="btn btn--small" type="button" data-doc="${t}" data-caso-doc="${c.id}">${DOC_LABEL[t]}</button>`)
             .join("")}</div>
         </details>
-        <select class="mini-select" data-estado-rapido="${c.id}" aria-label="Cambiar estado">
+        <label class="campo campo--linea"><span>Estado</span><select data-estado-rapido="${c.id}">
           ${Object.entries(ESTADOS)
             .map(([k, v]) => `<option value="${k}"${(c.seguimiento ? c.seguimiento.estado : "nuevo") === k ? " selected" : ""}>${v}</option>`)
             .join("")}
-        </select>
+        </select></label>
       </div>
-    </div>`
+    </article>`
     )
     .join("");
 }
@@ -449,7 +359,7 @@ async function cambiarEstado(caseId, estado, el) {
     await apiSend("PUT", `/api/casos/${encodeURIComponent(caseId)}/seguimiento`, { estado });
     await loadCasos();
   } catch (err) {
-    alert("No se pudo guardar: " + err.message);
+    avisar("No se pudo guardar: " + err.message);
   } finally {
     if (el) el.disabled = false;
   }
@@ -460,7 +370,7 @@ function seguimientoForm(c) {
   const opts = (sel, pairs) => pairs.map(([k, v]) => `<option value="${k}"${sel === k ? " selected" : ""}>${escapeHtml(v)}</option>`).join("");
   const ante = [["", "—"], ...c.autoridades.map((a) => [a, AUT_LABEL[a] || a])];
   return `
-    <h4>Seguimiento</h4>
+    <h3>Anota lo que vas haciendo</h3>
     <form class="seg-form" data-seg-form="${c.id}">
       <label>Estado<select name="estado">${opts(s.estado, Object.entries(ESTADOS))}</select></label>
       <label>Radicado ante<select name="radicado_ante">${opts(s.radicado_ante || "", ante)}</select></label>
@@ -511,14 +421,14 @@ function revisionCasoHtml(c) {
       const estado = r
         ? `<span class="nivel nivel--${r.nivel}">revisado: ${r.hallazgos.length} hallazgo(s)${r.con_ia ? " · con IA" : ""}</span>`
         : `<span class="caso__meta">sin revisar</span>`;
-      return `<tr><td>${escapeHtml(x.id_contrato)}</td><td>${fmtCOP(x.valor_del_contrato)}</td><td>${estado}</td>
+      return `<tr><td><button type="button" class="link-btn" data-alerts="${escapeHtml(x.id_contrato)}">${escapeHtml(x.id_contrato)}</button></td><td class="num">${fmtCOP(x.valor_del_contrato)}</td><td>${estado}</td><td>${enlaceSecop(x.urlproceso, "SECOP II ↗")}</td>
         <td><button class="btn btn--small" data-revisar="${escapeHtml(x.id_contrato)}" data-revisar-caso="${c.id}">${r ? "Ver / repetir" : "Revisar documentos"}</button></td></tr>`;
     })
     .join("");
   return `
-    <h4>Revisión automática de documentos</h4>
-    <p class="ruta__detalle">Sube los documentos de cada contrato (o deja que Vigía intente traerlos de SECOP II): se leen todos, se buscan irregularidades y los hallazgos entran solos en la petición y las denuncias.</p>
-    <table class="compact"><thead><tr><th>Contrato</th><th>Valor</th><th>Revisión</th><th></th></tr></thead><tbody>${filas}</tbody></table>
+    <h3>Contratos de este caso</h3>
+    <p class="ruta__detalle">Abre cada contrato para ver su ruta, o deja que Vigía lea sus documentos: lo que encuentre entra solo en las cartas.</p>
+    <table class="compact"><thead><tr><th>Contrato</th><th class="num">Valor</th><th>Documentos</th><th></th><th></th></tr></thead><tbody>${filas}</tbody></table>
     ${c.contratos.length > 12 ? `<p class="ruta__detalle">Se muestran 12 de ${c.contratos.length} contratos.</p>` : ""}
     ${revs
       .filter((r) => r.hallazgos.length)
@@ -527,55 +437,56 @@ function revisionCasoHtml(c) {
 }
 
 async function openCaso(id) {
-  const modal = document.getElementById("alert-modal");
+  const turno = entrarVentana(`caso:${id}`, "Caso", () => openCaso(id));
   const body = document.getElementById("modal-body");
-  document.getElementById("modal-title").textContent = "Caso para radicar";
-  setModalWide(true);
-  state.modalBack = null;
-  body.innerHTML = `<p class="modal__ctx">Cargando…</p>`;
-  modal.classList.add("is-open");
   try {
     const c = await apiGet(`/api/casos/${encodeURIComponent(id)}`);
+    if (turno !== state.turno) return;
+    const vencido = c.seguimiento && c.seguimiento.vencido;
     body.innerHTML = `
-      <p><span class="solidez solidez--${c.solidez}">evidencia ${c.solidez}</span> &nbsp; <span class="caso__meta">${fmtNum(c.num_contratos)} contrato(s) · ${fmtCOP(c.valor_total)}</span> &nbsp; ${estadoBadge(c.seguimiento)}</p>
-      <p class="caso__resumen">${escapeHtml(c.resumen)}</p>
-      ${seguimientoForm(c)}
-      <h4>Qué se encontró en los datos de SECOP II</h4>
+      <div class="contrato-top">
+        <p class="contrato__meta"><span class="solidez solidez--${c.solidez}">Evidencia ${c.solidez}</span> ${estadoBadge(c.seguimiento)} <span>${fmtNum(c.num_contratos)} contrato${c.num_contratos === 1 ? "" : "s"} por ${fmtCOP(c.valor_total)}</span></p>
+        <h3 class="contrato-top__objeto">${botonFicha("entidad", c.entidad, c.entidad)} y ${botonFicha("proveedor", c.proveedor_key, c.proveedor)}</h3>
+        <p>${escapeHtml(textoClaro(fechasEnTexto(c.resumen_corto || c.resumen), [c.entidad, c.proveedor]))}</p>
+      </div>
+      ${
+        vencido
+          ? `<div class="llamado llamado--alerta"><p><strong>Se venció el plazo y no han respondido.</strong> Puedes presentar una tutela: es gratis y no necesitas abogado.</p>
+             <div class="acciones">${[["tutela", "Descargar tutela"], ["queja_no_respuesta", "Queja contra quien no respondió"], ["insistencia", "Me lo negaron por reserva: insistir"]]
+               .map(([t, x], i) => `<button type="button" class="btn btn--small${i ? "" : " btn--primary"}" data-doc="${t}" data-caso-doc="${c.id}">${x}</button>`)
+               .join("")}</div></div>`
+          : ""
+      }
+      <h3>Qué se encontró</h3>
       ${c.hallazgos
         .map(
           (h) => `
         <div class="alert-card alert-card--${h.solidez === "fuerte" ? "critica" : h.solidez === "media" ? "media" : "baja"}">
-          <div class="alert-card__header"><span class="alert-card__rule">${escapeHtml(h.nombre)} · evidencia ${h.solidez}</span>
-          <span class="alert-card__score">${h.contratos_afectados} contrato(s)</span></div>
+          <div class="alert-card__header"><span class="alert-card__rule">${escapeHtml(tituloRegla(h.regla))}</span>
+          <span class="alert-card__score">${fmtNum(h.contratos_afectados)} contrato${h.contratos_afectados === 1 ? "" : "s"}</span></div>
           <p class="alert-card__desc">${escapeHtml(h.explicacion)}</p>
-          ${h.evidencia.slice(0, 3).map((e) => `<p class="ruta__detalle">• ${escapeHtml(e)}</p>`).join("")}
+          ${h.evidencia.slice(0, 3).map((e) => `<p class="ruta__detalle">• ${escapeHtml(textoClaro(e, [c.entidad, c.proveedor]))}</p>`).join("")}
           ${h.normas.length ? `<p class="ruta__detalle"><em>Normas: ${escapeHtml(h.normas.join(" "))}</em></p>` : ""}
         </div>`
         )
         .join("")}
-      ${revisionCasoHtml(c)}
-      <h4>Ruta recomendada</h4>
+      <h3>Qué hacer, paso a paso</h3>
       <ol class="ruta">
         ${c.ruta
           .map(
-            (p) => `<li><span class="ruta__paso">PASO ${p.paso} · ${escapeHtml(AUT_LABEL[p.autoridad] || p.autoridad)} · ${escapeHtml(p.cuando)}</span><br>${escapeHtml(p.accion)}
+            (p) => `<li><span class="ruta__paso">Paso ${p.paso}. ${escapeHtml(p.cuando)}</span><br><strong>${escapeHtml(p.accion)}</strong>
             <div class="ruta__detalle">${escapeHtml(p.detalle)}</div>
-            ${p.documento ? `<button class="btn btn--small" style="margin-top:6px" data-doc="${p.documento}" data-caso-doc="${c.id}">Descargar ${DOC_LABEL[p.documento] || p.documento} (.docx)</button>` : ""}</li>`
+            ${p.documento ? `<button class="btn btn--small" style="margin-top:6px" data-doc="${p.documento}" data-caso-doc="${c.id}">Descargar carta (Word)</button>` : ""}</li>`
           )
           .join("")}
       </ol>
-      <h4>Antes de radicar (2 minutos)</h4>
-      <p class="ruta__detalle">Abre uno de estos enlaces y confirma que el valor, las fechas y el proveedor coinciden con lo que dice el documento. Si es un error evidente de registro, marca el caso como «Descartado».</p>
-      ${c.contratos
-        .filter((x) => x.urlproceso)
-        .slice(0, 6)
-        .map((x) => `<p class="ruta__detalle"><a class="link-out" href="${escapeHtml(x.urlproceso)}" target="_blank" rel="noopener">${escapeHtml(x.id_contrato)} · ${fmtCOP(x.valor_del_contrato)} →</a></p>`)
-        .join("")}
-      <p class="modal__ctx">Documentos orientativos generados a partir de datos públicos; no constituyen acusación ni reemplazan la asesoría jurídica. La personería municipal puede orientarte gratis.</p>`;
+      ${seguimientoForm(c)}
+      ${revisionCasoHtml(c)}
+      <p class="nota">Antes de enviar una carta, abre el contrato en SECOP II y confirma que el valor, las fechas y el contratista coinciden. Si fue un error al registrar los datos, marca el caso como «Descartado». Las cartas son una guía y no reemplazan a un abogado: la personería de tu municipio te orienta gratis.</p>`;
     const form = body.querySelector("[data-seg-form]");
     if (form) form.dataset.prevVence = (c.seguimiento && c.seguimiento.fecha_vence) || "";
   } catch (err) {
-    body.innerHTML = `<p class="modal__ctx">No se pudo cargar el caso: ${escapeHtml(err.message)}</p>`;
+    errorVentana(turno, err);
   }
 }
 
@@ -585,10 +496,6 @@ async function openCaso(id) {
 
 const SEV_CLASS = { alta: "critica", media: "media", baja: "baja" };
 const NIVEL_LABEL = { alto: "Preocupación alta", critico: "Preocupación crítica", medio: "Preocupación media", bajo: "Sin hallazgos graves" };
-
-function setModalWide(on) {
-  document.querySelector("#alert-modal .modal").classList.toggle("is-wide", !!on);
-}
 
 const CON_PANTALLAZO = /\.(pdf|jpe?g|png|tiff?|webp|bmp|gif)$/i;
 
@@ -761,13 +668,6 @@ function iaHtml(rev) {
     </div>`;
 }
 
-function abrirPestana(tab) {
-  const raiz = tab.closest("[data-tabs-root]");
-  if (!raiz) return;
-  raiz.querySelectorAll(":scope > .tabs [data-tab]").forEach((b) => b.classList.toggle("is-active", b === tab));
-  raiz.querySelectorAll(":scope > [data-pane]").forEach((p) => (p.hidden = p.dataset.pane !== tab.dataset.tab));
-}
-
 function revisionHtml(rev) {
   const docs = rev.documentos || [];
   const auto = rev.hallazgos || [];
@@ -817,13 +717,8 @@ function revisionHtml(rev) {
 }
 
 async function openRevision(idContrato, caseId) {
-  const modal = document.getElementById("alert-modal");
+  const turno = entrarVentana(`revision:${idContrato}`, "Revisar los documentos", () => openRevision(idContrato, caseId));
   const body = document.getElementById("modal-body");
-  document.getElementById("modal-title").textContent = `Revisión de documentos · ${idContrato}`;
-  setModalWide(true);
-  state.modalBack = caseId ? () => openCaso(caseId) : () => openAlerts(idContrato);
-  body.innerHTML = `<p class="modal__ctx">Cargando…</p>`;
-  modal.classList.add("is-open");
   let ia = { disponible: false };
   let revs = [];
   let c = {};
@@ -834,17 +729,20 @@ async function openRevision(idContrato, caseId) {
       apiGet(`/api/contratos/${encodeURIComponent(idContrato)}/alertas`).then((d) => d.contrato || {}),
     ]);
   } catch (err) {
-    body.innerHTML = `<p class="modal__ctx">No se pudo cargar: ${escapeHtml(err.message)}</p>`;
+    errorVentana(turno, err);
     return;
   }
+  if (turno !== state.turno) return;
   state.iaEstado = ia;
   const precio = ia.precio_entrada_millon
     ? `Costo aproximado con ${escapeHtml(ia.modelo)}: US$${ia.precio_entrada_millon} por millón de tokens leídos (≈ US$0,40–1 por un expediente de 150 páginas).`
     : "";
-  const link = c.urlproceso ? `<a class="link-out" href="${escapeHtml(c.urlproceso)}" target="_blank" rel="noopener">Abrir el proceso en SECOP II →</a>` : "";
+  const link = enlaceSecop(c.urlproceso, "Abrir el proceso en SECOP II ↗");
   body.innerHTML = `
-    <button class="btn btn--small btn--ghost" data-back type="button">← Volver</button>
-    <p class="caso__meta" style="margin-top:10px">${escapeHtml(c.nombre_entidad || "")} → ${escapeHtml(c.proveedor_adjudicado || "")} · ${fmtCOP(c.valor_del_contrato)} · ${escapeHtml(c.modalidad_de_contratacion || "")}</p>
+    <div class="contrato-top">
+      <h3 class="contrato-top__objeto"><button type="button" class="link-btn" data-alerts="${escapeHtml(idContrato)}">${escapeHtml(truncate(fraseLegible(c.objeto_del_contrato, [c.municipio, c.departamento]), 160))}</button></h3>
+      <p class="nota">${escapeHtml(nombreLegible(c.nombre_entidad))} le contrató a ${escapeHtml(nombreLegible(c.proveedor_adjudicado))} por ${fmtCOP(c.valor_del_contrato)}. Contrato ${escapeHtml(idContrato)}.</p>
+    </div>
     ${revs.length ? `<details class="rev-nueva"><summary>Hacer una nueva revisión (subir documentos o traerlos de SECOP II)</summary>` : ""}
     <form class="rev-form" id="rev-form" data-contrato="${escapeHtml(idContrato)}">
       <p class="ruta__detalle">1. Trae los documentos del contrato: estudios previos, pliego o invitación, evaluación, contrato, pólizas, actas, informes de supervisión. ${link}</p>
@@ -919,7 +817,7 @@ async function lanzarIA(rid, btn) {
     if (panel) panel.innerHTML = iaHtml(rev);
     pollRevision(rid);
   } catch (err) {
-    alert("No se pudo iniciar el análisis con IA: " + err.message);
+    avisar("No se pudo iniciar el análisis con IA: " + err.message);
     btn.disabled = false;
   }
 }
@@ -970,7 +868,7 @@ async function verRevision(rid) {
     document.getElementById("rev-result").innerHTML = revisionHtml(rev);
     if (rev.ia_estado === "procesando") pollRevision(rid);
   } catch (err) {
-    alert(err.message);
+    avisar(err.message);
   }
 }
 
@@ -981,7 +879,7 @@ async function downloadDoc(caseId, tipo, btn) {
   try {
     await downloadPost(`/api/casos/${encodeURIComponent(caseId)}/documento`, { tipo, peticionario: peticionario() }, `${tipo}.docx`);
   } catch (err) {
-    alert("No se pudo generar el documento: " + err.message);
+    avisar("No se pudo generar el documento: " + err.message);
   } finally {
     btn.disabled = false;
     btn.textContent = label;
@@ -996,7 +894,7 @@ async function downloadZip(btn) {
     const solidez = document.getElementById("casos-solidez").value || null;
     await downloadPost(`/api/casos/paquete${buildQuery(baseFilterParams())}`, { limit: 20, solidez_min: solidez, peticionario: peticionario() }, "vigia_casos.zip");
   } catch (err) {
-    alert("No se pudo generar el paquete: " + err.message);
+    avisar("No se pudo generar el paquete: " + err.message);
   } finally {
     btn.disabled = false;
     btn.textContent = label;
@@ -1007,71 +905,6 @@ async function downloadZip(btn) {
 // Gráficas
 // ---------------------------------------------------------------------
 
-function upsertChart(key, ctx, config) {
-  if (typeof Chart === "undefined") return; // sin CDN de gráficas, el resto del panel sigue funcionando
-  if (state.charts[key]) state.charts[key].destroy();
-  state.charts[key] = new Chart(ctx, config);
-}
-
-const baseGridOptions = {
-  scales: {
-    x: { grid: { color: COLORS.gridLine }, ticks: { color: COLORS.slate, font: { family: "IBM Plex Mono", size: 10 } } },
-    y: { grid: { color: COLORS.gridLine }, ticks: { color: COLORS.slate, font: { family: "IBM Plex Mono", size: 10 } } },
-  },
-  plugins: { legend: { display: false } },
-};
-
-async function loadTimeline() {
-  const data = await apiGet(`/api/stats/timeline${buildQuery({ ...baseFilterParams(), group_by: state.timelineGroup })}`);
-  upsertChart("timeline", document.getElementById("chart-timeline"), {
-    type: "line",
-    data: {
-      labels: data.map((d) => d.periodo),
-      datasets: [
-        {
-          label: "Contratos",
-          data: data.map((d) => d.num_contratos),
-          borderColor: COLORS.gold,
-          backgroundColor: "rgba(185,146,47,0.15)",
-          fill: true,
-          tension: 0.25,
-          pointRadius: 0,
-          borderWidth: 2,
-        },
-      ],
-    },
-    options: {
-      ...baseGridOptions,
-      maintainAspectRatio: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${fmtNum(c.raw)} contratos` } } },
-    },
-  });
-}
-
-async function loadModalidades() {
-  const data = await apiGet(`/api/stats/modalidades${buildQuery(baseFilterParams())}`);
-  upsertChart("modalidades", document.getElementById("chart-modalidades"), {
-    type: "doughnut",
-    data: {
-      labels: data.map((d) => d.modalidad),
-      datasets: [{ data: data.map((d) => d.num_contratos), backgroundColor: CHART_PALETTE, borderColor: "#1B222C", borderWidth: 2 }],
-    },
-    options: {
-      maintainAspectRatio: false,
-      plugins: { legend: { position: "bottom", labels: { color: COLORS.slate, font: { family: "IBM Plex Sans", size: 11 }, boxWidth: 12 } } },
-    },
-  });
-  return data;
-}
-
-async function loadTop(kind, canvasId, color) {
-  const data = await apiGet(`/api/stats/top-${kind}${buildQuery({ ...baseFilterParams(), limit: 8 })}`);
-  upsertChart(kind, document.getElementById(canvasId), {
-    type: "bar",
-    data: { labels: data.map((d) => truncate(d.nombre, 22)), datasets: [{ data: data.map((d) => d.num_contratos), backgroundColor: color }] },
-    options: { ...baseGridOptions, indexAxis: "y", maintainAspectRatio: false },
-  });
-}
 
 // ---------------------------------------------------------------------
 // Filtros (departamento / municipio / modalidad)
@@ -1090,7 +923,7 @@ async function loadFilterOptions() {
     });
     sel.value = current;
   };
-  fill(document.getElementById("f-departamento"), departamentos);
+  ["f-departamento", "ab-departamento", "lugar-departamento"].forEach((id) => fill(document.getElementById(id), departamentos));
   fill(document.getElementById("f-modalidad"), modalidades.map((m) => m.modalidad).filter((m) => m !== "Sin dato"));
 }
 
@@ -1114,110 +947,9 @@ async function loadMunicipios(departamento) {
 // Tabla de contratos
 // ---------------------------------------------------------------------
 
-async function loadTable() {
-  const tbody = document.getElementById("table-body");
-  tbody.innerHTML = `<tr><td colspan="8" class="empty">Cargando expedientes…</td></tr>`;
-  const f = state.filters;
-  const query = buildQuery({ ...baseFilterParams(), nivel: f.nivel, regla: f.regla, orden: f.orden, page: state.page, page_size: state.pageSize });
-  const data = await apiGet(`/api/contratos${query}`);
-
-  document.getElementById("table-count").textContent = `${fmtNum(data.total)} expedientes encontrados`;
-  document.getElementById("p-info").textContent = `Página ${data.page} de ${fmtNum(data.total_pages)}`;
-  document.getElementById("p-prev").disabled = data.page <= 1;
-  document.getElementById("p-next").disabled = data.page >= data.total_pages;
-
-  if (data.results.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty">No se encontraron contratos con estos filtros.</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = data.results
-    .map((r) => {
-      const pillClass = /directa/i.test(r.modalidad_de_contratacion || "") ? "pill pill--directa" : "pill";
-      const link = r.urlproceso ? `<a class="link-out" href="${escapeHtml(r.urlproceso)}" target="_blank" rel="noopener">SECOP →</a>` : "";
-      const alertsBtn = r.alert_count > 0 ? `<button class="btn-alerts" data-alerts="${escapeHtml(r.id_contrato)}">${r.alert_count} hallazgo${r.alert_count > 1 ? "s" : ""}</button>` : "";
-      return `
-        <tr class="${r.risk_level === "alto" || r.risk_level === "critico" ? "row--alto" : ""}">
-          <td>${riskBadge(r.risk_level, r.risk_score, r.id_contrato)}</td>
-          <td>${fmtDate(r.fecha_de_firma)}</td>
-          <td>${escapeHtml(r.nombre_entidad) || "—"}</td>
-          <td>${escapeHtml(r.proveedor_adjudicado) || "—"}</td>
-          <td class="num">${fmtCOP(r.valor_del_contrato)}</td>
-          <td><span class="${pillClass}">${escapeHtml(r.modalidad_de_contratacion) || "Sin dato"}</span></td>
-          <td>${escapeHtml(r.estado_contrato) || "—"}</td>
-          <td>${alertsBtn} ${link}</td>
-        </tr>`;
-    })
-    .join("");
-}
-
 // ---------------------------------------------------------------------
 // Modal de hallazgos
 // ---------------------------------------------------------------------
-
-async function openAlerts(id) {
-  const modal = document.getElementById("alert-modal");
-  const body = document.getElementById("modal-body");
-  document.getElementById("modal-title").textContent = `Contrato ${id}`;
-  setModalWide(false);
-  state.modalBack = null;
-  body.innerHTML = `<p class="modal__ctx">Cargando…</p>`;
-  modal.classList.add("is-open");
-  try {
-    const d = await apiGet(`/api/contratos/${encodeURIComponent(id)}/alertas`);
-    const c = d.contrato || {};
-    const prov = d.proveedor
-      ? `<p class="modal__ctx">Este proveedor tiene ${fmtNum(d.proveedor.contratos)} contratos en la base con ${fmtNum(d.proveedor.entidades)} entidad(es), por ${fmtCOP(d.proveedor.valor_total)}.</p>`
-      : "";
-    const rues = d.rues
-      ? `<div class="rues-card"><div class="rues-card__header">RUES</div>Matrícula: ${escapeHtml(d.rues.fecha_matricula)} · ${escapeHtml(d.rues.municipio_matricula || "")} · ${escapeHtml(d.rues.estado_matricula || "")}</div>`
-      : "";
-    const link = c.urlproceso ? `<a class="link-out" href="${escapeHtml(c.urlproceso)}" target="_blank" rel="noopener">Ver proceso en SECOP II →</a>` : "";
-    body.innerHTML = `
-      <p class="modal__acciones">${riskBadge(d.risk_level, d.risk_score)} &nbsp; ${link}
-        <span class="modal__acciones-der">
-          <button class="btn btn--small btn--primary" data-revisar="${escapeHtml(id)}" type="button">Revisar documentos</button>
-          <button class="btn btn--small" data-ir-denuncia type="button">Denunciar ↓</button>
-        </span></p>
-      <dl class="modal__contract-info">
-        <div><dt>Entidad</dt><dd>${escapeHtml(c.nombre_entidad)}</dd></div>
-        <div><dt>Proveedor</dt><dd>${escapeHtml(c.proveedor_adjudicado)}<br><small>${escapeHtml(c.documento_proveedor || "")}</small></dd></div>
-        <div><dt>Valor</dt><dd>${fmtCOP(c.valor_del_contrato)}</dd></div>
-        <div><dt>Pagado</dt><dd>${c.valor_pagado != null ? fmtCOP(c.valor_pagado) : "—"}</dd></div>
-        <div><dt>Firma / Inicio / Fin</dt><dd>${fmtDate(c.fecha_de_firma)} · ${fmtDate(c.fecha_inicio)} · ${fmtDate(c.fecha_fin)}</dd></div>
-        <div><dt>Modalidad</dt><dd>${escapeHtml(c.modalidad_de_contratacion)}</dd></div>
-        <div style="grid-column:1/-1"><dt>Objeto</dt><dd>${escapeHtml(c.objeto_del_contrato || "—")}</dd></div>
-      </dl>
-      <section class="expediente" data-expediente="${escapeHtml(id)}"><p class="modal__ctx">Consultando el expediente en SECOP II…</p></section>
-      ${prov}${rues}
-      <div class="rev-cta">
-        <button class="btn btn--primary btn--small" data-revisar="${escapeHtml(id)}" type="button">Revisión automática de documentos</button>
-        <span class="ruta__detalle">Vigía lee los estudios previos, pliegos, contrato e informes de supervisión y te dice qué irregularidades encuentra, con la cita y la página.</span>
-      </div>
-      ${
-        d.alertas.length
-          ? d.alertas
-              .map(
-                (a) => `
-        <div class="alert-card alert-card--${escapeHtml(a.severity)}">
-          <div class="alert-card__header">
-            <span class="alert-card__rule">${escapeHtml(a.rule_name || a.rule_id)} · ${escapeHtml(a.severity)}</span>
-            <span class="alert-card__score">+${a.score} pts</span>
-          </div>
-          <p class="alert-card__desc">${escapeHtml(a.description)}</p>
-          ${a.norma ? `<p class="alert-card__norma">${escapeHtml(a.norma)}</p>` : ""}
-        </div>`
-              )
-              .join("")
-          : `<p class="modal__ctx">Este contrato no tiene alertas.</p>`
-      }
-      <p class="modal__ctx">Las alertas son patrones estadísticos que ameritan verificación humana; no constituyen una acusación.</p>
-      <div data-denuncia="${escapeHtml(id)}"></div>`;
-    cargarExpediente(id);
-  } catch (err) {
-    body.innerHTML = `<p class="modal__ctx">No se pudo cargar: ${escapeHtml(err.message)}</p>`;
-  }
-}
 
 // ---------------------------------------------------------------------
 // Expediente en vivo (línea de tiempo y señales de SECOP II)
@@ -1242,7 +974,7 @@ function htmlExpediente(x) {
       (e) => `
       <li class="timeline__item${e.futuro ? " is-futuro" : ""}${e.alerta ? " is-alerta" : ""}">
         <span class="timeline__punto" aria-hidden="true"></span>
-        <span class="timeline__evento">${escapeHtml(e.evento)}${e.detalle ? ` <small>${escapeHtml(e.detalle)}</small>` : ""}</span>
+        <span class="timeline__evento">${escapeHtml(e.evento)}${e.detalle ? ` <small>${escapeHtml(textoClaro(e.detalle))}</small>` : ""}</span>
         <span class="timeline__fecha">${fechaCorta(e.fecha)}${diasTexto(e.dias_desde_anterior)}</span>
       </li>`
     )
@@ -1306,8 +1038,13 @@ async function cargarExpediente(id, refrescar = false) {
 
 function closeModal() {
   document.getElementById("alert-modal").classList.remove("is-open");
+  document.body.classList.remove("sin-scroll");
   clearTimeout(state.pollTimer);
-  state.modalBack = null;
+  state.pila = [];
+  state.ventana = null;
+  state.turno = (state.turno || 0) + 1; // lo que venga en camino ya no se pinta
+  if (state.foco && state.foco.isConnected) state.foco.focus({ preventScroll: true });
+  state.foco = null;
 }
 
 // ---------------------------------------------------------------------
@@ -1317,17 +1054,22 @@ function closeModal() {
 function describeJob(job) {
   if (!job || job.status !== "running") return null;
   if (job.step === "descargando") return `Descargando contratos de SECOP II… ${fmtNum(job.descargados || 0)} recibidos`;
+  if (job.step === "cambios") {
+    const p = job.cambios || {};
+    return p.total ? `Revisando qué contratos cambiaron… ${fmtNum(p.hechos || 0)} de ${fmtNum(p.total)}` : "Buscando contratos que cambiaron…";
+  }
+  if (job.step === "procesos abiertos") return "Buscando los procesos que están abiertos hoy…";
+  if (job.step === "novedades") return "Preparando las novedades de lo que vigilas…";
   if (job.step === "procesos") {
     const p = job.procesos || {};
     return p.total
       ? `Descargando procesos de licitación (fechas y oferentes)… ${fmtNum(p.hechos || 0)} de ${fmtNum(p.total)}`
       : "Buscando procesos de licitación por descargar…";
   }
-  if (job.step === "registros de sanciones") return "Descargando registros de sanciones (Procuraduría y multas SECOP)…";
+  if (job.step === "registros de sanciones") return "Descargando sanciones de la Procuraduría y multas…";
   if (job.step === "analizando") {
     const p = job.scan_progress || {};
-    const rule = state.rules[p.step]?.nombre || p.step || "";
-    return p.total ? `Analizando con ${p.total} reglas (${p.done}/${p.total}) ${rule}…` : "Analizando contratos…";
+    return p.total ? `Buscando señales de alerta… ${p.done} de ${p.total}` : "Buscando señales de alerta…";
   }
   return "Procesando…";
 }
@@ -1353,8 +1095,10 @@ async function watchJob() {
     }
     bar.classList.remove("is-active");
     if (wasRunning) {
-      if (job.status === "error") alert(`El proceso terminó con error: ${job.error}`);
-      await Promise.all([loadFilterOptions(), refreshAll()]);
+      if (job.status === "error") avisar(`El proceso terminó con error: ${job.error}`);
+      await Promise.all([loadFilterOptions(), loadRules().catch(() => null), refreshAll()]);
+      refrescarVista();
+      if (job.status !== "error") avisar("Datos al día.");
     }
     break;
   }
@@ -1364,10 +1108,10 @@ async function startSync() {
   try {
     const res = await fetch(`${API_BASE}/api/ingest/run?lookback_days=30`, { method: "POST" });
     const body = await res.json();
-    if (body.status === "busy") alert("Ya hay una actualización en curso.");
+    if (body.status === "busy") avisar("Ya hay una actualización en curso.");
     watchJob();
   } catch (err) {
-    alert("Error al iniciar actualización: " + err.message);
+    avisar("Error al iniciar actualización: " + err.message);
   }
 }
 
@@ -1386,7 +1130,7 @@ async function importFile(file) {
     watchJob();
   } catch (err) {
     bar.classList.remove("is-active");
-    alert("No se pudo importar el archivo: " + err.message);
+    avisar("No se pudo importar el archivo: " + err.message);
   }
 }
 
@@ -1422,26 +1166,66 @@ function refreshAll() {
   return Promise.allSettled([
     loadSummary(),
     loadCasos(),
-    loadQueue(),
+    loadTable(),
     loadRankings(),
     loadTimeline(),
     loadModalidades(),
-    loadTop("entidades", "chart-entidades", COLORS.gold),
-    loadTop("proveedores", "chart-proveedores", COLORS.rust),
-    loadTable(),
+    loadTop("entidades", "chart-entidades"),
+    loadTop("proveedores", "chart-proveedores"),
   ]).then((results) => results.filter((r) => r.status === "rejected").forEach((r) => console.error(r.reason)));
 }
 
 function applyFilters(e) {
   if (e && typeof e.preventDefault === "function") e.preventDefault();
   readFilters();
+  marcarSegmento();
   state.page = 1;
   refreshAll();
 }
 
+// Clics de las vistas nuevas: [selector, qué hacer con el elemento]
+const ACCIONES = [
+  ["[data-abrir-tab]", (b) => { irAPestana(b.dataset.abrirTab); document.getElementById("modal-body").scrollTop = 0; }],
+  ["[data-ir-paso]", (b) => irAPaso(b.dataset.irPaso)],
+  ["[data-doc-contrato]", documentoContrato],
+  ["[data-paso-estado]", cambiarPaso],
+  ["[data-ficha]", (b) => abrirFicha(b.dataset.ficha, b.dataset.fichaClave)],
+  ["[data-vigilar-tipo]", alternarVigilar],
+  ["[data-dejar]", (b) => dejarDeVigilar(b.dataset.dejar)],
+  ["[data-observar]", escribirObservacion],
+  ["[data-observar-word]", observacionWord],
+  ["[data-sincronizar]", startSync],
+  ["[data-limpiar]", limpiarFiltros],
+  ["[data-ver-regla]", (b) => verContratos({ "f-regla": b.dataset.verRegla })],
+  ["[data-ver-contratos]", (b) => {
+    const { verContratos: tipo, verClave: clave, verNombre: nombre } = b.dataset;
+    const [mun, dep] = clave.split("|");
+    if (tipo === "municipio") verContratos({ "f-departamento": dep || "", "f-municipio": mun });
+    else if (tipo === "departamento") verContratos({ "f-departamento": clave });
+    else verContratos({ "f-search": tipo === "proveedor" ? clave : nombre });
+  }],
+  ["[data-segmento]", (b) => {
+    document.getElementById("f-nivel").value = b.dataset.segmento;
+    applyFilters();
+  }],
+];
+
+function limpiarFiltros() {
+  document.getElementById("filters-form").reset();
+  document.getElementById("f-municipio").innerHTML = '<option value="">Todos</option>';
+  abrirMasFiltros(false);
+  applyFilters();
+}
+
+function cambiarPagina(n) {
+  state.page += n;
+  loadTable();
+  document.getElementById("contenido").scrollIntoView({ block: "start" });
+}
+
 function wireEvents() {
   document.getElementById("filters-form").addEventListener("submit", applyFilters);
-  document.getElementById("f-submit").addEventListener("click", applyFilters);
+  document.getElementById("f-mas").addEventListener("click", () => abrirMasFiltros(document.getElementById("filtros-mas").hidden));
   document.getElementById("f-scan").addEventListener("click", startSync);
   document.getElementById("f-file").addEventListener("change", (e) => {
     const file = e.target.files[0];
@@ -1464,32 +1248,28 @@ function wireEvents() {
     updateExportLinks();
     loadTable();
   });
+  document.getElementById("f-clear").addEventListener("click", limpiarFiltros);
+  document.querySelectorAll("[data-buscador]").forEach(montarBuscador);
+  montarLugar();
 
-  document.getElementById("f-clear").addEventListener("click", (e) => {
-    e.preventDefault();
-    document.getElementById("filters-form").reset();
-    document.getElementById("f-municipio").innerHTML = '<option value="">Todos</option>';
-    applyFilters();
+  // Procesos abiertos, novedades, estado y respaldo
+  document.getElementById("ab-form").addEventListener("submit", (e) => e.preventDefault());
+  document.getElementById("ab-q").addEventListener("input", debounce(() => loadAbiertos(), 400));
+  ["ab-departamento", "ab-orden", "ab-senales"].forEach((id) => document.getElementById(id).addEventListener("change", () => loadAbiertos()));
+  document.getElementById("ab-mas").addEventListener("click", () => loadAbiertos({ mas: true }));
+  document.getElementById("ab-actualizar").addEventListener("click", actualizarAbiertos);
+  document.getElementById("nov-vistas").addEventListener("click", marcarNovedades);
+  document.getElementById("diag-repetir").addEventListener("click", loadEstado);
+  document.getElementById("respaldo-archivo").addEventListener("change", (e) => {
+    if (e.target.files[0]) restaurarRespaldo(e.target.files[0]);
+    e.target.value = "";
   });
 
   document.getElementById("p-prev").addEventListener("click", () => {
-    if (state.page > 1) {
-      state.page -= 1;
-      loadTable();
-    }
+    if (state.page > 1) cambiarPagina(-1);
   });
   document.getElementById("p-next").addEventListener("click", () => {
-    state.page += 1;
-    loadTable();
-  });
-
-  document.querySelectorAll(".toggle-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".toggle-btn").forEach((b) => b.classList.remove("is-active"));
-      btn.classList.add("is-active");
-      state.timelineGroup = btn.dataset.group;
-      loadTimeline();
-    });
+    cambiarPagina(1);
   });
 
   loadPeticionario();
@@ -1499,10 +1279,9 @@ function wireEvents() {
 
   // Delegación: casos, documentos y detalle de alertas
   document.addEventListener("click", (e) => {
-    const back = e.target.closest("[data-back]");
-    if (back) {
-      if (state.modalBack) state.modalBack();
-      else closeModal();
+    const nuevo = ACCIONES.find(([sel]) => e.target.closest(sel));
+    if (nuevo) {
+      nuevo[1](e.target.closest(nuevo[0]));
       return;
     }
     const rev = e.target.closest("[data-revisar]");
@@ -1583,17 +1362,7 @@ function wireEvents() {
       return;
     }
     const el = e.target.closest("[data-alerts]");
-    if (el && !e.target.closest("a")) {
-      openAlerts(el.dataset.alerts);
-      return;
-    }
-    const rank = e.target.closest("[data-search]");
-    if (rank) {
-      document.getElementById("f-search").value = rank.dataset.search;
-      document.getElementById("f-orden").value = "prioridad";
-      applyFilters();
-      mostrarVista("expedientes");
-    }
+    if (el && !e.target.closest("a")) openAlerts(el.dataset.alerts, el.dataset.pestana);
   });
 
   document.addEventListener("change", (e) => {
@@ -1608,6 +1377,9 @@ function wireEvents() {
     if (e.target.id === "rev-form") {
       e.preventDefault();
       enviarRevision(e.target);
+    } else if (e.target.matches("[data-radicar]")) {
+      e.preventDefault();
+      guardarRadicado(e.target);
     } else if (e.target.matches("[data-seg-form]")) {
       e.preventDefault();
       guardarSeguimiento(e.target);
@@ -1632,12 +1404,31 @@ function wireEvents() {
     })
   );
 
+  document.getElementById("modal-back").addEventListener("click", volverVentana);
   document.getElementById("modal-close").addEventListener("click", closeModal);
   document.getElementById("alert-modal").addEventListener("click", (e) => {
     if (e.target.id === "alert-modal") closeModal();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeModal();
+    const abierta = document.getElementById("alert-modal").classList.contains("is-open");
+    if (e.key === "Escape" && abierta) closeModal();
+    if ((e.key === "Enter" || e.key === " ") && e.target.closest && e.target.closest("g[data-ficha]")) {
+      e.preventDefault();
+      const g = e.target.closest("g[data-ficha]");
+      abrirFicha(g.dataset.ficha, g.dataset.fichaClave);
+    }
+    if (e.key === "Tab" && abierta) {
+      // El foco se queda dentro de la ventana
+      const caja = document.querySelector("#alert-modal .modal");
+      const focos = [...caja.querySelectorAll("button, a[href], input, select, textarea, summary")].filter((x) => !x.disabled && x.offsetParent !== null);
+      if (!focos.length) return;
+      const [primero, ultimo] = [focos[0], focos[focos.length - 1]];
+      if (!caja.contains(document.activeElement)) primero.focus();
+      else if (e.shiftKey && (document.activeElement === primero || document.activeElement === caja)) ultimo.focus();
+      else if (!e.shiftKey && document.activeElement === ultimo) primero.focus();
+      else return;
+      e.preventDefault();
+    }
   });
 }
 
@@ -1742,7 +1533,7 @@ async function guardarClave(form) {
 function denunciaHtml(d) {
   const id = d.id_contrato;
   if (!d.hallazgos.length) {
-    return `<section class="denuncia"><h4>Denunciar este contrato (anónimo)</h4>
+    return `<section class="denuncia"><h4>Denuncia sin dar tu nombre</h4>
       <p class="ruta__detalle">Todavía no hay hallazgos para denunciar. Haz la <button class="link-btn" data-revisar="${escapeHtml(id)}">revisión de documentos</button> para que Vigía los busque.</p></section>`;
   }
   const n = d.hallazgos.length;
@@ -1758,7 +1549,7 @@ function denunciaHtml(d) {
           <a class="btn btn--small btn--primary" href="${API_BASE}/api/contratos/${encodeURIComponent(id)}/denuncia.pdf?para=${encodeURIComponent(x.clave)}" download>1. Descargar PDF</a>
           ${x.correo.mailto ? `<a class="btn btn--small" href="${escapeHtml(x.correo.mailto)}">2. Abrir el correo ya escrito</a>` : ""}
           <button class="btn btn--small btn--ghost" type="button" data-copiar="den-${escapeHtml(id)}-${i}">Copiar asunto y texto</button>
-          ${x.web ? `<a class="link-out" href="${escapeHtml(x.web)}" target="_blank" rel="noopener">Sitio oficial →</a>` : ""}
+          ${urlSegura(x.web) ? `<a class="link" href="${urlSegura(x.web)}" target="_blank" rel="noopener">Sitio oficial →</a>` : ""}
         </div>
         <textarea hidden id="den-${escapeHtml(id)}-${i}">${escapeHtml(`Asunto: ${x.correo.asunto}\n\n${x.correo.cuerpo}`)}</textarea>
         <p class="caso__meta">${escapeHtml(x.anonimo || "")}${x.telefonos ? ` · Tel.: ${escapeHtml(x.telefonos)}` : ""}</p>
@@ -1780,10 +1571,10 @@ function denunciaHtml(d) {
     : "";
   return `<section class="denuncia">
     <div class="denuncia__head">
-      <h4>Denunciar este contrato (anónimo)</h4>
+      <h4>Denuncia sin dar tu nombre</h4>
       <a class="btn btn--small" href="${API_BASE}/api/lote/denuncias.zip?ids=${encodeURIComponent(id)}" download>Descargar todo (.zip)</a>
     </div>
-    <p class="ruta__detalle">Vigía ya escribió la denuncia en primera persona, con ${n} hecho${n === 1 ? "" : "s"}, las citas textuales y los pantallazos de las páginas donde constan. El PDF <strong>no lleva tu nombre ni tus datos</strong>.</p>
+    <p class="ruta__detalle">Vigía ya escribió la denuncia en primera persona, con ${n} hecho${n === 1 ? "" : "s"}${d.con_citas ? ", las citas textuales y los pantallazos de las páginas donde constan" : " tomados de los datos abiertos de SECOP II"}. ${d.con_citas ? "" : "Si revisas los documentos, agrega las citas y los pantallazos. "}El PDF <strong>no lleva tu nombre ni tus datos</strong>.</p>
     <details class="denuncia__consejos"><summary class="caso__meta">Cómo enviarla sin revelar tu identidad</summary>
       <ol class="ruta__detalle"><li>Crea un correo solo para esto (por ejemplo Proton Mail o Tuta), sin tu nombre.</li><li>Descarga el PDF, léelo y adjúntalo.</li><li>Abre el correo ya escrito (o copia el texto) y no agregues datos personales.</li><li>Si la autoridad no tiene correo, usa el formulario de su sitio web.</li></ol></details>
     ${dests}
@@ -1803,13 +1594,16 @@ async function cargarDenuncia(el) {
 
 // Cualquier bloque [data-denuncia] que aparezca en pantalla se llena solo (y se recarga si cambia la revisión).
 function vigilarDenuncias() {
-  const hidratar = () =>
+  const hidratar = () => {
+    document.querySelectorAll("[data-pet-campos]:empty").forEach(camposPeticionario);
     document.querySelectorAll("[data-denuncia]").forEach((el) => {
       const firma = el.dataset.denunciaRev || "1";
       if (el.dataset.cargado === firma) return;
       el.dataset.cargado = firma;
       cargarDenuncia(el);
     });
+  };
+  hidratar();
   new MutationObserver(hidratar).observe(document.body, { childList: true, subtree: true });
 }
 
@@ -1918,29 +1712,42 @@ async function iniciarLote(btn) {
 // Navegación por pasos (vistas)
 // ---------------------------------------------------------------------
 
-const VISTAS = ["riesgo", "lote", "casos", "expedientes", "estadisticas"];
+const VISTAS = ["inicio", "contratos", "abiertos", "casos", "vigilancia", "lote", "estadisticas", "estado"];
+const VISTAS_ANTES = { riesgo: "contratos", expedientes: "contratos" }; // enlaces guardados de la versión anterior
 
 function mostrarVista(v, { arriba = true } = {}) {
-  if (!VISTAS.includes(v)) v = "riesgo";
-  document.querySelectorAll("[data-vista]").forEach((el) => (el.hidden = el.dataset.vista !== v));
-  document.querySelectorAll(".vistas__tab").forEach((b) => {
+  v = VISTAS_ANTES[v] || v;
+  if (!VISTAS.includes(v)) v = "inicio";
+  document.querySelectorAll("[data-vista]").forEach((el) => (el.hidden = !el.dataset.vista.split(" ").includes(v)));
+  document.querySelectorAll("[data-solo-contratos]").forEach((el) => (el.hidden = v !== "contratos"));
+  // Los filtros son los mismos en varias vistas: se ponen siempre debajo del título de la que está abierta
+  const filtros = document.getElementById("filters-form");
+  const titulo = !filtros.hidden && document.querySelector(`section[data-vista="${v}"] > .titulo`);
+  if (titulo) titulo.after(filtros);
+  document.querySelectorAll(".nav__tab").forEach((b) => {
     const activa = b.dataset.ir === v;
     b.classList.toggle("is-active", activa);
     b.setAttribute("aria-selected", activa ? "true" : "false");
+    if (activa) b.parentElement.scrollTo({ left: b.offsetLeft - 60, behavior: "smooth" });
   });
   if (location.hash !== `#${v}`) history.replaceState(null, "", `#${v}`);
-  if (arriba) {
-    const nav = document.getElementById("vistas");
-    if (nav && nav.getBoundingClientRect().top < 0) nav.scrollIntoView({ behavior: "smooth" });
-  }
-  if (v === "estadisticas") Object.values(state.charts || {}).forEach((ch) => ch && ch.resize && ch.resize());
+  if (arriba) window.scrollTo({ top: 0 });
+  state.vista = v;
+  refrescarVista();
+}
+
+// Carga lo que solo se necesita al entrar a cada vista
+function refrescarVista() {
+  if (!state.lista) return; // todavía no hay conexión
+  const cargar = { inicio: loadInicio, abiertos: loadAbiertos, vigilancia: loadVigilancia, estado: loadEstado }[state.vista];
+  if (cargar) Promise.resolve(cargar()).catch((err) => console.error(err));
 }
 
 function badge(id, texto, alerta) {
   const el = document.getElementById(id);
   if (!el) return;
   el.textContent = texto || "";
-  el.classList.toggle("vistas__badge--alerta", !!alerta);
+  el.classList.toggle("nav__badge--alerta", !!alerta);
 }
 
 // ---------------------------------------------------------------------
@@ -1953,10 +1760,14 @@ async function init() {
   mostrarVista((location.hash || "").slice(1), { arriba: false });
   window.addEventListener("hashchange", () => mostrarVista((location.hash || "").slice(1), { arriba: false }));
   await checkHealth();
+  state.lista = true;
   loadIAEstado();
   pollLote();
   await Promise.allSettled([loadRules(), loadFilterOptions()]);
   readFilters();
+  marcarSegmento();
+  refrescarVista();
+  if (state.vista !== "inicio") loadInicio(); // números de la barra de secciones
   await refreshAll();
   watchJob(); // si hay una sincronización automática en curso, mostrar progreso
 }

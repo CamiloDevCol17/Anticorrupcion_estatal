@@ -506,6 +506,19 @@ LEGAL: dict[str, dict[str, Any]] = {
         "preguntas": ["¿Qué hecho concreto originó la urgencia, por qué no daba tiempo de abrir un proceso, y en qué fecha se envió el expediente a la contraloría?"],
         "autoridades": ["entidad", "contraloria"],
     },
+    "R30_VALOR_POR_CONFIRMAR": {
+        "solidez": "debil",
+        "explicacion": "El valor publicado en SECOP II no cuadra con lo pagado, con el presupuesto del proceso o con el tamaño de la "
+                       "entidad. Casi siempre son ceros o decimales de más. Mientras se aclara, Vigía no lo suma en los totales. "
+                       "Pide que lo corrijan: con el dato malo nadie puede vigilar ese contrato.",
+        "normas": [
+            "La información que publica la entidad debe ser oportuna, objetiva, veraz y completa: principio de calidad de la "
+            "información (art. 3 de la Ley 1712 de 2014).",
+        ],
+        "documentos": ["Contrato firmado y registro presupuestal, donde conste el valor real."],
+        "preguntas": ["¿Cuál es el valor real del contrato? Si el publicado en SECOP II está mal escrito, ¿cuándo lo corrigen?"],
+        "autoridades": ["entidad"],
+    },
 }
 
 # Señales del expediente en vivo de SECOP II (ver expediente.py). No son alertas del escaneo masivo:
@@ -569,6 +582,43 @@ SENALES_EXPEDIENTE: dict[str, dict[str, Any]] = {
         "pregunta": "",
     },
 }
+
+# Título de cada señal en lenguaje de todos los días (el nombre técnico se conserva en RULES)
+SENCILLO: dict[str, str] = {
+    "R1_FRACCIONAMIENTO": "Muchos contratos pequeños al mismo contratista en pocos días",
+    "R2_VALOR_ATIPICO_DIRECTA": "Contrato sin concurso por un valor muy alto",
+    "R3_FIRMA_FIN_SEMANA": "Se firmó en fin de semana",
+    "R4_CONCENTRACION_PROVEEDOR": "Un solo contratista se queda con gran parte",
+    "R5_ANOMALIA_FECHAS": "Las fechas no cuadran",
+    "R6_VALOR_REDONDO": "El valor es una cifra redonda",
+    "R7_VALOR_ATIPICO_ESTADISTICO": "Cuesta mucho más que otros parecidos",
+    "R8_ADICION_TIEMPO": "Lo alargaron demasiado",
+    "R9_PAGO_ADELANTADO": "Se paga antes de recibir el trabajo",
+    "R10_OBJETO_GENERICO": "No queda claro qué se está comprando",
+    "R11_CARRUSEL_CONTRATACION": "Recibe contratos sin concurso de muchas entidades",
+    "R12_EJECUCION_CORTA_VALOR_ALTO": "Mucha plata en muy poco tiempo",
+    "R13_DESAJUSTE_GEOGRAFICO": "El contratista es de otra región",
+    "R14_EMPRESA_NUEVA": "La empresa es recién creada",
+    "R15_VENTANA_LICITACION_CORTA": "Dieron muy pocos días para presentar ofertas",
+    "R15_OFERENTE_UNICO": "Solo se presentó un competidor",
+    "R16_PAGO_EXCEDE_VALOR": "Pagaron más de lo que vale el contrato",
+    "R17_REPRESENTANTE_COMPARTIDO": "Empresas distintas con el mismo representante",
+    "R18_CONTRATOS_SIMULTANEOS": "Una persona con varios contratos al mismo tiempo",
+    "R19_LEY_GARANTIAS": "Contrato sin concurso en época de elecciones",
+    "R20_OBJETO_REPETIDO": "Contrataron lo mismo varias veces seguidas",
+    "R21_SANCIONADO_DESTITUCION": "El contratista aparece sancionado por la Procuraduría",
+    "R22_MULTAS_REITERADAS": "El contratista tiene varias multas",
+    "R23_CONVENIO_PERIODO_ELECTORAL": "Convenio entre entidades en época de elecciones",
+    "R24_ADICION_SUPERA_TOPE": "Creció más de lo que permite la ley",
+    "R24_ADICION_CERCA_TOPE": "Creció casi la mitad de su valor",
+    "R25_SUPERVISOR_CONTRATISTA": "Quien lo supervisa también es contratista",
+    "R26_VENCIDO_SIN_CERRAR": "Ya venció y sigue abierto",
+    "R27_HONORARIOS_ATIPICOS": "Le pagan al mes mucho más que a otros",
+    "R28_OFERENTE_UNICO_REITERADO": "Gana una y otra vez sin competencia",
+    "R29_URGENCIA_MANIFIESTA": "Se contrató por urgencia, sin concurso",
+    "R30_VALOR_POR_CONFIRMAR": "El valor parece mal escrito en SECOP",
+}
+
 
 SOLIDEZ_ORDEN = {"fuerte": 3, "media": 2, "debil": 1}
 

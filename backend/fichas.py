@@ -14,7 +14,7 @@ from typing import Any
 
 import db
 import vigilados
-from irregularity_engine import ERROR_DIGITACION, RULES, _money
+from irregularity_engine import R_VALOR_DUDOSO, RULES, _money
 from legal import LEGAL
 
 TIPOS = ("entidad", "proveedor", "municipio", "departamento")
@@ -34,8 +34,7 @@ def _miles(n: float | None) -> str:
 def _preparar(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS _errores (id TEXT PRIMARY KEY)")
     conn.execute("DELETE FROM temp._errores")
-    conn.execute("INSERT OR IGNORE INTO temp._errores SELECT id_contrato FROM alertas WHERE rule_id = 'R7_VALOR_ATIPICO_ESTADISTICO' "
-                 "AND description LIKE ?", (f"%{ERROR_DIGITACION}%",))
+    conn.execute("INSERT OR IGNORE INTO temp._errores SELECT id_contrato FROM alertas WHERE rule_id = ?", (R_VALOR_DUDOSO,))
 
 
 def _tablas(conn: sqlite3.Connection) -> set[str]:
@@ -219,8 +218,8 @@ def buscar(conn: sqlite3.Connection, texto: str, limite: int = 8) -> list[dict[s
         return []
     out: list[dict[str, Any]] = []
     cond, params = db.filtro_texto(["nombre_entidad"], texto)
-    out += [{"tipo": "entidad", "clave": r["n"], "nombre": r["n"], "contratos": r["c"]} for r in conn.execute(
-        f"SELECT nombre_entidad n, COUNT(*) c FROM contratos WHERE {cond} OR nit_entidad = ? GROUP BY 1 ORDER BY c DESC LIMIT ?", (*params, texto, limite))]
+    out += [{"tipo": "entidad", "clave": r["n"], "nombre": r["n"], "lugar": r["m"], "contratos": r["c"]} for r in conn.execute(
+        f"SELECT nombre_entidad n, MAX(municipio) m, COUNT(*) c FROM contratos WHERE {cond} OR nit_entidad = ? GROUP BY 1 ORDER BY c DESC LIMIT ?", (*params, texto, limite))]
     cond, params = db.filtro_texto(["municipio"], texto)
     out += [{"tipo": "municipio", "clave": f"{r['m']}|{r['d']}" if r["d"] else r["m"], "nombre": ", ".join(x for x in (r["m"], r["d"]) if x),
              "contratos": r["c"]} for r in conn.execute(

@@ -79,8 +79,8 @@ import ruta  # noqa: E402
 import secop_docs  # noqa: E402
 import seguimiento  # noqa: E402
 import vigilados  # noqa: E402
-from irregularity_engine import RULES, SIN_ERRORES_DE_VALOR, IrregularityEngine  # noqa: E402
-from legal import LEGAL  # noqa: E402
+from irregularity_engine import RULES, SIN_ERRORES_DE_VALOR, VALOR_ORDEN, VALOR_SEGURO, IrregularityEngine  # noqa: E402
+from legal import LEGAL, SENCILLO  # noqa: E402
 
 log = logging.getLogger("vigia.api")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -360,8 +360,8 @@ def _build_where_clause(
     if q:
         q = q.strip()
         texto_sql, texto_params = db.filtro_texto(["c.nombre_entidad", "c.proveedor_adjudicado", "c.objeto_del_contrato"], q)
-        where.append(f"({texto_sql} OR c.documento_proveedor = ? OR c.nit_entidad = ? OR c.id_contrato = ?)")
-        params.extend([*texto_params, q, q, q])
+        where.append(f"({texto_sql} OR c.documento_proveedor = ? OR c.nit_entidad = ? OR c.id_contrato = ? OR c.proveedor_key = ?)")
+        params.extend([*texto_params, q, q, q, q])
     if departamento:
         where.append("c.departamento = ?")
         params.append(departamento)
@@ -412,7 +412,7 @@ def stats_summary(f: Filters = Depends()) -> dict[str, Any]:
         row = conn.execute(
             f"""
             SELECT COUNT(*) AS total_contratos,
-                   COALESCE(SUM(c.valor_del_contrato), 0) AS valor_total,
+                   COALESCE(SUM({VALOR_SEGURO}), 0) AS valor_total,
                    COUNT(DISTINCT c.nombre_entidad) AS num_entidades,
                    COUNT(DISTINCT c.proveedor_adjudicado) AS num_proveedores,
                    MIN(c.fecha_de_firma) AS fecha_min,
@@ -429,7 +429,7 @@ def _top(field: str, f: Filters, limit: int) -> list[dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
             f"""
-            SELECT c.{field} AS nombre, COUNT(*) AS num_contratos, COALESCE(SUM(c.valor_del_contrato), 0) AS valor_total
+            SELECT c.{field} AS nombre, COUNT(*) AS num_contratos, COALESCE(SUM({VALOR_SEGURO}), 0) AS valor_total
             FROM contratos c {where_sql}
             GROUP BY c.{field} ORDER BY num_contratos DESC LIMIT ?
             """,
@@ -467,7 +467,7 @@ def stats_timeline(f: Filters = Depends(), group_by: str = Query("day", pattern=
     with get_db() as conn:
         rows = conn.execute(
             f"""SELECT strftime('{fmt}', substr(c.fecha_de_firma,1,10)) AS periodo, COUNT(*) AS num_contratos,
-                       COALESCE(SUM(c.valor_del_contrato), 0) AS valor_total
+                       COALESCE(SUM({VALOR_SEGURO}), 0) AS valor_total
                 FROM contratos c {where_sql} GROUP BY periodo ORDER BY periodo ASC""",
             params,
         ).fetchall()
@@ -500,9 +500,9 @@ def list_contratos(
     params = extra_params + params
     order_sql = {
         "fecha": "c.fecha_de_firma DESC",
-        "riesgo": "COALESCE(rs.total_score,0) DESC, c.valor_del_contrato DESC",
+        "riesgo": f"COALESCE(rs.total_score,0) DESC, {VALOR_ORDEN} DESC",
         "prioridad": "COALESCE(rs.priority,0) DESC",
-        "valor": "c.valor_del_contrato DESC",
+        "valor": f"{VALOR_ORDEN} DESC",
     }[orden]
 
     with get_db() as conn:
@@ -513,7 +513,7 @@ def list_contratos(
             f"""
             SELECT c.id_contrato, c.nombre_entidad, c.departamento, c.municipio, c.proveedor_adjudicado,
                    c.valor_del_contrato, c.fecha_de_firma, c.modalidad_de_contratacion,
-                   c.estado_contrato, c.urlproceso,
+                   c.estado_contrato, c.urlproceso, c.objeto_del_contrato, c.proveedor_key,
                    COALESCE(rs.total_score, 0) AS risk_score,
                    COALESCE(rs.risk_level, 'sin_alertas') AS risk_level,
                    COALESCE(rs.alert_count, 0) AS alert_count,
@@ -576,16 +576,18 @@ def get_contract_alerts(id_contrato: str) -> dict[str, Any]:
         prov_ctx = None
         if contrato_info.get("documento_proveedor"):
             r = conn.execute(
-                """SELECT COUNT(*) AS contratos, COUNT(DISTINCT nombre_entidad) AS entidades,
-                          COALESCE(SUM(valor_del_contrato),0) AS valor_total
-                   FROM contratos WHERE documento_proveedor = ?""",
+                f"""SELECT COUNT(*) AS contratos, COUNT(DISTINCT c.nombre_entidad) AS entidades,
+                          COALESCE(SUM({VALOR_SEGURO}),0) AS valor_total
+                   FROM contratos c WHERE c.documento_proveedor = ?""",
                 (contrato_info["documento_proveedor"],),
             ).fetchone()
             prov_ctx = dict(r)
 
     for a in result["alerts"]:
-        normas = LEGAL.get(a["rule_id"], {}).get("normas") or []
-        a["norma"] = normas[0] if normas else None
+        info = LEGAL.get(a["rule_id"], {})
+        a["norma"] = (info.get("normas") or [None])[0]
+        a["titulo"] = SENCILLO.get(a["rule_id"]) or a.get("rule_name") or a["rule_id"]
+        a["explicacion"], a["solidez"] = info.get("explicacion"), info.get("solidez")
     with get_db() as conn:
         cambios = al_dia.cambios_de(conn, id_contrato)
         vigilado = conn.execute("SELECT id FROM vigilados WHERE tipo = 'entidad' AND clave = ?", (contrato_info["nombre_entidad"],)).fetchone()
@@ -655,7 +657,7 @@ def list_reglas() -> list[dict[str, Any]]:
     with get_db() as conn:
         counts = {r[0]: r[1] for r in conn.execute("SELECT rule_id, COUNT(*) FROM alertas GROUP BY rule_id")}
     return [
-        {"id": rid, **meta, "activa": irregularity_engine._rule_enabled(rid), "alertas": counts.get(rid, 0)}
+        {"id": rid, **meta, "sencillo": SENCILLO.get(rid, meta["nombre"]), "solidez": LEGAL.get(rid, {}).get("solidez"), "activa": irregularity_engine._rule_enabled(rid), "alertas": counts.get(rid, 0)}
         for rid, meta in RULES.items()
     ]
 
@@ -788,7 +790,7 @@ def _csv_response(content: str, name: str) -> Response:
 @app.get("/api/export/contratos.csv")
 def export_contratos(
     f: Filters = Depends(),
-    nivel: str | None = Query("alto,critico"),
+    nivel: str | None = Query("alto,critico", description="Niveles separados por coma, o «todos» para incluir también los contratos sin alertas"),
     regla: str | None = Query(None),
     orden: str = Query("prioridad", pattern="^(prioridad|riesgo|valor|fecha)$"),
     limit: int = Query(5000, ge=1, le=100000),
@@ -836,7 +838,7 @@ class PaqueteRequest(BaseModel):
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 TIPOS_DOCUMENTO = {"peticion_entidad", "solicitud_contraloria", "solicitud_procuraduria", "solicitud_sic", "solicitud_fiscalia", "solicitud_transparencia"}
 # Lo que se puede pedir de cualquier contrato. Denunciar o demandar exige que haya al menos un hallazgo.
-SIN_HALLAZGOS = {"peticion_entidad", "tutela", "insistencia", "queja_no_respuesta"}
+SIN_HALLAZGOS = ruta.SIN_HALLAZGOS
 
 
 def _attachment(content: bytes, media: str, filename: str) -> Response:
@@ -1367,9 +1369,9 @@ def documento_caso(case_id: str, req: DocumentoRequest) -> Response:
 def _documento(case: dict[str, Any], seg: dict[str, Any] | None, req: DocumentoRequest, sufijo: str) -> Response:
     pet = req.peticionario.model_dump() if req.peticionario else None
     if req.tipo in escalamiento.DOCUMENTOS:
-        content = escalamiento.documento(req.tipo, case, seg, pet) if case["hallazgos"] or req.tipo in SIN_HALLAZGOS else None
+        content = escalamiento.documento(req.tipo, case, seg, pet) if ruta.hay_hechos(case) or req.tipo in SIN_HALLAZGOS else None
     elif req.tipo in TIPOS_DOCUMENTO:
-        content = docgen.documento(case, req.tipo, pet) if case["hallazgos"] or req.tipo in SIN_HALLAZGOS else None
+        content = docgen.documento(case, req.tipo, pet) if ruta.hay_hechos(case) or req.tipo in SIN_HALLAZGOS else None
     else:
         raise HTTPException(status_code=400, detail=f"Tipo no válido. Opciones: {sorted(TIPOS_DOCUMENTO | set(escalamiento.DOCUMENTOS))}")
     if content is None:
