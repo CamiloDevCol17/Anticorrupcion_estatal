@@ -19,3 +19,18 @@ services:
         value: /opt/render/project/src/datos/publica.db
       - key: MALLOC_ARENA_MAX
         value: "2"
+      # Render la pregunta al publicar. Es la clave del usuario «admin»: no se escribe aquí porque este archivo es público.
+      - key: VIGIA_ADMIN_CLAVE
+        sync: false
+      - key: VIGIA_CUENTAS_URL
+        fromDatabase:
+          name: vigia-cuentas
+          property: connectionString
+
+# Usuarios, asignaciones y conteo de visitas. El disco del plan gratis se borra al reiniciar, por eso van aparte.
+# La base gratis dura 30 días: antes de esa fecha hay que pasarla a un plan pago o cambiar VIGIA_CUENTAS_URL por la de otra.
+databases:
+  - name: vigia-cuentas
+    plan: free
+    region: virginia
+    ipAllowList: [] # solo se llega desde el servidor de Vigía

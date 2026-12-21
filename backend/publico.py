@@ -4,8 +4,8 @@ publico.py — Vigía abierta a cualquiera en internet (variable VIGIA_PUBLICO=1
 Qué cambia frente a la versión de tu computador:
   * La base ya viene preparada (publicar.py la hace en GitHub cada día) y nadie la puede modificar.
   * Solo se atienden las consultas de la lista PERMITIDAS: nada de subir archivos, descargar de SECOP en masa, claves ni respaldos.
-  * El servidor no guarda nada de quien la usa. Los casos que sigues y lo que vigilas quedan en tu navegador, que los envía
-    con cada pregunta que los necesita; aquí viven en memoria lo que dura la respuesta.
+  * El servidor no guarda nada de quien la consulta. Los casos que sigues y lo que vigilas quedan en tu navegador, que los envía
+    con cada pregunta que los necesita; aquí viven en memoria lo que dura la respuesta. Solo el equipo tiene cuentas (cuentas.py).
   * Cuida un servidor pequeño: respuestas ya calculadas, comprimidas y en memoria, y un máximo de consultas por persona.
 """
 
@@ -28,11 +28,13 @@ import time
 import urllib.request
 import zlib
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qsl, quote, urlencode
 
+import cuentas
 import db
 
 log = logging.getLogger("vigia.publico")
@@ -73,13 +75,14 @@ PARAMETROS = {"q", "departamento", "municipio", "modalidad", "fecha_inicio", "fe
 TOPES = {"page": 400, "page_size": 50, "limit": 100, "offset": 6000}
 TOPE_CSV = 5000
 MAX_CUERPO = 256 * 1024
-POR_MINUTO = {"dato": 300, "propio": 120, "vivo": 30, "documento": 30}  # por conexión: en Colombia muchos celulares comparten la misma
+POR_MINUTO = {"dato": 300, "propio": 120, "vivo": 30, "documento": 30, "presencia": 600, "cuenta": 120, "ingreso": 12}  # por conexión: en Colombia muchos celulares comparten la misma
 EN_FILA = 80  # respuestas calculándose a la vez antes de pedir paciencia
 MEMORIA = 40 * 1024 * 1024
 SEGUNDOS_VIVO = 6 * 3600
 
 SOLO_EN_TU_COMPUTADOR = ("Esta función está en la versión de Vigía para tu computador, que es gratis: "
                          "https://github.com/CamiloDevCol17/Anticorrupcion_estatal")
+AJENA = "Esta acción solo se puede hacer desde la página de Vigía."
 PREPARANDO = "Vigía está preparando los datos. Vuelve a intentar en un minuto."
 
 
@@ -373,6 +376,9 @@ class Puerta:
         self.vivas = asyncio.Semaphore(5)
         self.base = (os.environ.get("RENDER_EXTERNAL_URL") or "").rstrip("/")
         self.info: dict[str, Any] | None = None
+        self.cuentas = cuentas.abrir(ruta_bd, publico=True, datos=lambda: self.info)
+        self.hilos_cuentas = ThreadPoolExecutor(2, thread_name_prefix="cuentas")  # aparte: revisar claves no debe frenar las consultas de la gente
+        self.cuentas_en_fila = 0
         self.estaticos: dict[str, Respuesta] = {}
         self.pagina = (frontend / "index.html").read_text(encoding="utf-8")
         self._preparar_estaticos()
@@ -469,14 +475,22 @@ class Puerta:
         if scope["type"] != "http":
             if scope["type"] == "lifespan" and os.environ.get("VIGIA_DISABLE_BACKGROUND") != "1":
                 threading.Thread(target=self.vigilar_datos, daemon=True, name="datos").start()
-            return await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
+            if scope["type"] == "lifespan":  # se está apagando: no se pierden las visitas del último minuto
+                await asyncio.to_thread(self.cuentas.guardar_dias)
+            return None
         cab = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         metodo, ruta = scope["method"], scope["path"]
         cabeza = metodo == "HEAD"
         metodo = "GET" if cabeza else metodo
 
-        async def responder(r: Respuesta, cache: str = "no-store") -> None:
+        async def responder(r: Respuesta, cache: str = "no-store", galleta: str | None = None) -> None:
+            if r is _NADA:
+                await send({"type": "http.response.start", "status": 204, "headers": [(b"cache-control", b"no-store")]})
+                return await send({"type": "http.response.body", "body": b""})
             cabeceras = [*self.cabeceras, (b"cache-control", cache.encode()), (b"vary", b"accept-encoding")]
+            if galleta:
+                cabeceras.append((b"set-cookie", galleta.encode("latin-1")))
             if r.codigo == 200 and cache != "no-store":
                 cabeceras.append((b"etag", r.etag.encode()))
                 if cab.get("if-none-match", "").removeprefix("W/") == r.etag:
@@ -500,6 +514,11 @@ class Puerta:
         if not ruta.startswith("/api/"):
             return await self._archivo(ruta, scope, responder, metodo)
 
+        origen = cab.get("origin", "")
+        ajena = metodo != "GET" and (cab.get("sec-fetch-site") == "cross-site" or (origen and origen.split("://", 1)[-1] != cab.get("host")))
+        if cuentas.es_mia(ruta):
+            return await self._cuenta(metodo, ruta, cab, scope, receive, responder, ajena)
+
         clase = "propio" if (metodo, ruta) == ("POST", "/api/mio") else next((c for m, p, c in PERMITIDAS if m == metodo and p.match(ruta)), None)
         if clase is None:
             return await responder(_json(403, {"detail": SOLO_EN_TU_COMPUTADOR}))
@@ -507,9 +526,8 @@ class Puerta:
             return await responder(_json(429, {"detail": "Hiciste muchas consultas seguidas. Espera un momento y vuelve a intentar."}))
         if not self.info:
             return await responder(_json(503, {"detail": PREPARANDO}))
-        origen = cab.get("origin", "")
-        if metodo != "GET" and (cab.get("sec-fetch-site") == "cross-site" or (origen and origen.split("://", 1)[-1] != cab.get("host"))):
-            return await responder(_json(403, {"detail": "Esta acción solo se puede hacer desde la página de Vigía."}))
+        if ajena:
+            return await responder(_json(403, {"detail": AJENA}))
 
         if metodo == "PUT":  # guardar solo tiene sentido con lo que envía el navegador, por /api/mio
             return await responder(_json(403, {"detail": SOLO_EN_TU_COMPUTADOR}))
@@ -519,18 +537,48 @@ class Puerta:
             return await responder(r, "public, max-age=600" if r.codigo == 200 else "no-store")
         cuerpo = b""
         if metodo != "GET":
-            while True:
-                m = await receive()
-                if m["type"] == "http.disconnect":
-                    return
-                cuerpo += m.get("body", b"")
-                if len(cuerpo) > MAX_CUERPO:
-                    return await responder(_json(413, {"detail": "Lo que enviaste es demasiado grande."}))
-                if not m.get("more_body"):
-                    break
+            try:
+                cuerpo = await _recibir(receive, MAX_CUERPO)
+            except ValueError as exc:
+                return await responder(_json(413, {"detail": str(exc)}))
+            if cuerpo is None:
+                return
         if ruta == "/api/mio":
             return await responder(await self._con_lo_mio(cuerpo))
         return await responder(await self._calcular(metodo, clave, cuerpo, clase))
+
+    async def _cuenta(self, metodo: str, ruta: str, cab: dict[str, str], scope: dict[str, Any], receive: Callable[[], Awaitable[dict]],
+                      responder: Callable[..., Awaitable[None]], ajena: bool) -> None:
+        """Ingreso, administración y señal de que la página sigue abierta (cuentas.py)."""
+        quien = _quien(cab, scope)
+        clase = "presencia" if ruta == "/api/presencia" else "ingreso" if ruta in ("/api/cuenta/entrar", "/api/cuenta/clave") else "cuenta"
+        if ajena:
+            return await responder(_json(403, {"detail": AJENA}))
+        if not self.limites.pasa(quien, clase):
+            return await responder(_json(429, {"detail": "Hiciste muchas consultas seguidas. Espera un momento y vuelve a intentar."}))
+        try:
+            crudo = await _recibir(receive, cuentas.MAX_CUERPO) if metodo != "GET" else b""
+            if crudo is None:
+                return
+            pedido = cuentas.Pedido(cuentas.leer_cuerpo(crudo), cuentas.leer_galleta(cab.get("cookie", "")), quien,
+                                    cab.get("x-forwarded-proto", scope.get("scheme")) == "https", cab.get("user-agent", ""), local=False)
+        except ValueError as exc:
+            return await responder(_json(413, {"detail": str(exc)}))
+        except cuentas.Error as exc:
+            return await responder(_json(exc.codigo, {"detail": str(exc)}))
+        if self.cuentas_en_fila >= EN_FILA:
+            return await responder(_json(503, {"detail": "Hay mucha gente entrando en este momento. Intenta en un minuto."}))
+        self.cuentas_en_fila += 1
+        try:
+            en_hilo = asyncio.get_running_loop().run_in_executor
+            if clase == "presencia":
+                if metodo == "POST":
+                    await en_hilo(self.hilos_cuentas, self.cuentas.senal, pedido)
+                return await responder(_NADA)
+            codigo, datos, galleta = await en_hilo(self.hilos_cuentas, self.cuentas.atender, metodo, ruta, pedido)
+        finally:
+            self.cuentas_en_fila -= 1
+        await responder(_json(codigo, datos), galleta=galleta)
 
     async def _archivo(self, ruta: str, scope: dict[str, Any], responder: Callable[..., Awaitable[None]], metodo: str) -> None:
         if metodo != "GET":
@@ -648,6 +696,23 @@ class Puerta:
 
 def _json(codigo: int, datos: Any) -> Respuesta:
     return Respuesta(codigo, "application/json", gzip.compress(json.dumps(datos, ensure_ascii=False).encode("utf-8"), 5, mtime=0))
+
+
+_NADA = Respuesta(204, "", b"")  # contesta la señal de «sigo aquí»: llega muchas veces, así que va sin nada más
+
+
+async def _recibir(receive: Callable[[], Awaitable[dict]], tope: int) -> bytes | None:
+    """Lo que envió el navegador; None si se desconectó."""
+    cuerpo = b""
+    while True:
+        m = await receive()
+        if m["type"] == "http.disconnect":
+            return None
+        cuerpo += m.get("body", b"")
+        if len(cuerpo) > tope:
+            raise ValueError("Lo que enviaste es demasiado grande.")
+        if not m.get("more_body"):
+            return cuerpo
 
 
 def _quien(cab: dict[str, str], scope: dict[str, Any]) -> str:

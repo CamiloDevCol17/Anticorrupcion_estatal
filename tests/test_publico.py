@@ -303,8 +303,8 @@ def test_la_pagina_protege_a_quien_la_abre(web):
     assert 'property="og:image" content="https://vigia.example/compartir.png"' in pagina and web.pedir("/compartir.png")[2].startswith(b"\x89PNG")
     assert "Contrato de ALCALDÍA DE PRUEBA por $7.000.000.000" in web.pedir("/?contrato=CO1.PCCNTR.100")[2].decode()
     assert "<script>alert" not in web.pedir("/?contrato=" + quote("<script>alert(1)</script>"))[2].decode()
-    c, h, _ = web.pedir("/apps.js?v=12")
-    assert "immutable" in h["Cache-Control"] and web.pedir("/apps.js?v=12", If_None_Match=h["ETag"])[0] == 304
+    c, h, _ = web.pedir("/apps.js?v=13")
+    assert "immutable" in h["Cache-Control"] and web.pedir("/apps.js?v=13", If_None_Match=h["ETag"])[0] == 304
     assert "Disallow: /api/" in web.pedir("/robots.txt")[2].decode()
     # Otra página no puede usar el servidor en nombre de quien la visita
     web.json("/api/mio", "POST", {"ruta": "/api/seguimiento"}, codigo=403, Origin="https://otra.example")
@@ -332,3 +332,37 @@ def test_canonica():
     c = publico.canonica
     assert c("/api/contratos", [("page", "1"), ("nivel", "alto"), ("raro", "1"), ("q", " ")]) == c("/api/contratos", {"nivel": "alto", "page": 1}) == "/api/contratos?nivel=alto&page=1"
     assert c("/api/contratos", {"page_size": 200}) == "/api/contratos?page_size=50" and c("/api/export/contratos.csv", {"limit": 99999}).endswith("limit=5000")
+
+
+def test_ingreso_y_administracion_en_internet(datos, tmp_path):
+    clave = "Prueba.2026"
+    s = Servidor(datos["carpeta"] / "p2" / "publica.db", tmp_path, VIGIA_ADMIN_CLAVE=clave, VIGIA_CUENTAS_DB=str(tmp_path / "cuentas.db"))
+    try:
+        assert s.json("/api/cuenta") == {"usuario": None, "primera_vez": False, "sin_configurar": False}
+        s.json("/api/admin/resumen", codigo=401)
+        s.json("/api/cuenta/entrar", "POST", {"usuario": "admin", "clave": "mala"}, codigo=401)
+        s.json("/api/cuenta/entrar", "POST", {"usuario": "admin", "clave": clave}, codigo=403, Origin="https://otra.example")
+        c, h, _ = s.pedir("/api/cuenta/entrar", "POST", {"usuario": "admin", "clave": clave}, X_Forwarded_Proto="https")
+        galleta = h["Set-Cookie"]
+        assert c == 200 and h["Cache-Control"] == "no-store" and all(x in galleta for x in ("__Host-vigia=", "HttpOnly", "Secure", "SameSite=Strict"))
+        yo = {"Cookie": galleta.split(";")[0]}
+        for i, agente in enumerate(("Mozilla/5.0 (iPhone) Mobile", "Mozilla/5.0 (Windows NT 10.0) Chrome/130")):
+            assert s.pedir("/api/presencia", "POST", {"id": f"{i:024x}", "seccion": "inicio", "nueva": True}, User_Agent=agente)[0] == 204
+        r = s.json("/api/admin/resumen", **yo)
+        assert r["en_linea"]["total"] == 2 and r["en_linea"]["celular"] == 1 and r["hoy"]["visitas"] == 2 and r["servidor"]["datos"]["version"] == V2
+        d = s.json("/api/admin/usuarios", "POST", {"usuario": "ana", "nombre": "Ana", "rol": "equipo"}, **yo)
+        s.json("/api/admin/usuarios", "POST", {"usuario": "eva", "nombre": "Eva"}, codigo=403, Origin="https://otra.example", **yo)
+        uid = next(u["id"] for u in s.json("/api/admin/usuarios", **yo)["usuarios"] if u["usuario"] == "ana")
+        assert s.json(f"/api/admin/usuarios/{uid}", "DELETE", **yo) == {"ok": True} and d["clave"]
+        s.json("/api/admin/usuarios", "POST", {"nombre": "x" * 20_000}, codigo=413, **yo)
+        s.json("/api/admin/otra", codigo=404, **yo)
+        assert s.pedir("/admin.js")[0] == 200 and clave not in s.pedir("/admin.js")[2].decode()
+    finally:
+        s.cerrar()
+    assert clave not in (tmp_path / "cuentas.db").read_bytes().decode("latin-1")
+
+
+def test_ninguna_clave_en_el_codigo():
+    """El repositorio es público: la clave del administrador solo puede estar en la configuración del servidor."""
+    render = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert re.search(r"- key: VIGIA_ADMIN_CLAVE\n\s+sync: false", render) and "VIGIA_ADMIN_CLAVE=" not in (ROOT / "README.md").read_text(encoding="utf-8")

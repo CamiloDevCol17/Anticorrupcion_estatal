@@ -102,6 +102,7 @@ function entrarVentana(clave, titulo, abrir) {
   }
   state.volviendo = false;
   state.ventana = { clave, abrir, pestana: null };
+  Cuenta.cambioSeccion();
   state.turno = (state.turno || 0) + 1;
   document.getElementById("modal-title").textContent = titulo;
   document.getElementById("modal-back").hidden = !state.pila.length;
@@ -168,6 +169,8 @@ function documentosPublico(c) {
     </div>`;
 }
 
+const tituloContrato = (c) => `${nombreLegible(c.nombre_entidad)} con ${nombreLegible(c.proveedor_adjudicado)}, ${fmtCOPShort(c.valor_del_contrato)}`;
+
 function contratoHtml(d, id) {
   const c = d.contrato || {};
   const lugar = [c.municipio, c.departamento].filter(Boolean).join(", ");
@@ -183,7 +186,7 @@ function contratoHtml(d, id) {
   const dato = (t, v, extra = "") => `<div><dt>${t}</dt><dd>${v}${extra ? `<small>${extra}</small>` : ""}</dd></div>`;
   return `
     <div class="contrato-top">
-      <div class="contrato-top__fila">${riskBadge(d.risk_level, d.risk_score)} <span class="nota">${escapeHtml(id)}</span> ${enlaceSecop(c.urlproceso)} ${Publico.botonCompartir(`contrato=${encodeURIComponent(id)}`, `Mira este contrato de ${nombreLegible(c.nombre_entidad)} por ${fmtCOPShort(c.valor_del_contrato)}`)}</div>
+      <div class="contrato-top__fila">${riskBadge(d.risk_level, d.risk_score)} <span class="nota">${escapeHtml(id)}</span> ${enlaceSecop(c.urlproceso)} ${Publico.botonCompartir(`contrato=${encodeURIComponent(id)}`, `Mira este contrato de ${nombreLegible(c.nombre_entidad)} por ${fmtCOPShort(c.valor_del_contrato)}`)} ${Cuenta.botonAsignar("contrato", id, tituloContrato(c))}</div>
       <h3 class="contrato-top__objeto">${escapeHtml(fraseLegible(c.objeto_del_contrato, [c.municipio, c.departamento]))}</h3>
       <dl class="partes">
         ${dato("Quién paga", botonFicha("entidad", c.nombre_entidad, c.nombre_entidad), escapeHtml(lugar))}
@@ -591,6 +594,7 @@ function fichaHtml(f) {
         <button type="button" class="btn${f.vigilado_id ? "" : " btn--primary"}" data-vigilar-tipo="${f.tipo}" data-vigilar-clave="${escapeHtml(f.clave)}" data-vigilar-nombre="${escapeHtml(f.nombre)}" data-vigilado="${f.vigilado_id || ""}">${f.vigilado_id ? "Dejar de vigilar" : "Vigilar"}</button>
         <a class="btn" href="${API_BASE}/api/ficha/${f.tipo}/informe.pdf?clave=${encodeURIComponent(f.clave)}" download>Descargar informe (PDF)</a>
         ${Publico.botonCompartir(`ficha=${f.tipo}&clave=${encodeURIComponent(f.clave)}`, `Mira en qué contrata ${nombreLegible(f.nombre)}`)}
+        ${Cuenta.botonAsignar(f.tipo, f.clave, nombreLegible(f.nombre))}
         <button type="button" class="btn" data-ver-contratos="${f.tipo}" data-ver-clave="${escapeHtml(f.clave)}" data-ver-nombre="${escapeHtml(f.nombre)}">Ver sus contratos</button>
       </div>
     </div>
