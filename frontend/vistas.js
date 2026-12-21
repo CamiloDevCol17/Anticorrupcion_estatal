@@ -127,6 +127,7 @@ async function loadTable() {
   document.getElementById("p-next").disabled = data.page >= data.total_pages;
   caja.innerHTML = data.results.length
     ? data.results.map((r) => contratoTarjeta(r)).join("")
+    : state.baseVacia ? `<div class="vacio"><p><strong>Aquí van a salir los contratos cuando los descargues.</strong></p></div>`
     : `<div class="vacio"><p><strong>No hay contratos con estos filtros.</strong></p><p>${f.nivel ? "Prueba a ver todos los contratos, no solo los que tienen alerta." : "Prueba a quitar alguno."}</p>
        ${f.nivel ? `<button type="button" class="btn" data-segmento="">Ver todos</button>` : ""} <button type="button" class="btn" data-limpiar>Limpiar filtros</button></div>`;
 }
@@ -277,6 +278,14 @@ function montarBuscador(raiz) {
 // Inicio
 // ---------------------------------------------------------------------
 
+// Sin contratos no hay nada que filtrar: en todas las secciones se dice cómo traerlos
+function marcarBaseVacia(vacia) {
+  const cambio = !!state.baseVacia !== vacia;
+  state.baseVacia = vacia;
+  document.getElementById("primer-uso").hidden = !vacia;
+  if (cambio) loadTable().catch((err) => console.error(err));
+}
+
 async function loadInicio() {
   const poner = (id, v) => (document.getElementById(id).textContent = v);
   const [resumen, irr, lista, seg, nov, ab] = await Promise.allSettled([
@@ -286,7 +295,7 @@ async function loadInicio() {
   ]);
   if (resumen.status === "fulfilled") {
     const s = resumen.value;
-    document.getElementById("primer-uso").hidden = s.total_contratos > 0;
+    marcarBaseVacia(!s.total_contratos);
     poner("in-base", s.total_contratos ? `En tu base hay ${fmtNum(s.total_contratos)} contratos de ${fmtNum(s.num_entidades)} entidades, por ${fmtCOPShort(s.valor_total)}.` : "");
   }
   if (irr.status === "fulfilled") {

@@ -47,9 +47,9 @@ def client(tmp_path_factory):
 
 
 def _docx(contenido):
-    from docx import Document
-    d = Document(io.BytesIO(contenido))
-    return "\n".join(p.text for p in d.paragraphs)
+    import html
+    xml = zipfile.ZipFile(io.BytesIO(contenido)).read("word/document.xml").decode("utf-8")
+    return html.unescape(re.sub(r"<[^>]+>", "", xml.replace("</w:p>", "\n")))
 
 
 # --------------------------------------------------------------------- la ruta de cada contrato

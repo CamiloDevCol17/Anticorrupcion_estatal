@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css?v=10" />
+<link rel="stylesheet" href="styles.css?v=11" />
 </head>
 <body>
 <a class="saltar" href="#contenido">Saltar al contenido</a>
@@ -50,6 +50,12 @@
     <span class="scan-bar__nota">Puedes seguir usando la página.</span>
   </div>
 
+  <div id="primer-uso" class="tarjeta tarjeta--aviso" hidden>
+    <h2>Empieza por traer los contratos</h2>
+    <p>Tu base todavía está vacía. Presiona <strong>Actualizar datos</strong> y Vigía descarga los contratos públicos de SECOP II. La primera vez puede tardar varios minutos.</p>
+    <button type="button" class="btn btn--primary" data-sincronizar>Actualizar datos</button>
+  </div>
+
   <!-- ===================== INICIO ===================== -->
   <section data-vista="inicio">
     <div class="portada">
@@ -66,12 +72,6 @@
         <select id="lugar-municipio" aria-label="Municipio" disabled><option value="">Todo el departamento</option></select>
         <button class="btn" type="submit">Ver cómo se contrata</button>
       </form>
-    </div>
-
-    <div id="primer-uso" class="tarjeta tarjeta--aviso" hidden>
-      <h2>Empieza por traer los contratos</h2>
-      <p>Tu base todavía está vacía. Presiona <strong>Actualizar datos</strong> y Vigía descarga los contratos públicos de SECOP II. La primera vez puede tardar varios minutos.</p>
-      <button type="button" class="btn btn--primary" data-sincronizar>Actualizar datos</button>
     </div>
 
     <div class="accesos">
@@ -301,7 +301,7 @@
 
   <!-- ===================== ESTADÍSTICAS ===================== -->
   <section data-vista="estadisticas" hidden>
-    <header class="titulo"><div><h1>Estadísticas</h1><p>Resumen de los contratos que tienes guardados. Usa los filtros de arriba para ver solo un lugar o unas fechas.</p></div></header>
+    <header class="titulo"><div><h1>Estadísticas</h1><p>Resumen de los contratos que tienes guardados. Usa los filtros para ver solo un lugar o unas fechas.</p></div></header>
     <dl class="cifras">
       <div><dt>Contratos</dt><dd id="s-total">—</dd></div>
       <div><dt>Valor total</dt><dd id="s-valor">—</dd></div>
@@ -390,13 +390,13 @@
 </div>
 <div class="globo" id="globo" role="status" hidden></div>
 
-<script src="contrato.js?v=10"></script>
-<script src="vistas.js?v=10"></script>
-<script src="apps.js?v=10"></script>
+<script src="contrato.js?v=11"></script>
+<script src="vistas.js?v=11"></script>
+<script src="apps.js?v=11"></script>
 <script>
   // Si el navegador sigue usando un archivo viejo (caché), se avisa en vez de quedarse «Cargando…».
   setTimeout(function () {
-    if (window.VIGIA_JS_VERSION !== "10") document.getElementById("version-banner").hidden = false;
+    if (window.VIGIA_JS_VERSION !== "11") document.getElementById("version-banner").hidden = false;
   }, 3000);
 </script>
 </body>

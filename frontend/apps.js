@@ -3,7 +3,7 @@
 // denuncia, lote y eventos. contrato.js y vistas.js se cargan antes.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "10"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "11"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -322,7 +322,7 @@ async function loadCasos() {
   }
   if (estado === "activos") badge("badge-casos", cases.length ? String(cases.length) + (cases.length >= 15 ? "+" : "") : "");
   if (!cases.length) {
-    const msg = estado === "activos" || estado === "todos" ? "No hay casos con estos filtros (¿ya se ejecutó el análisis?)." : "No hay casos en este estado.";
+    const msg = estado === "activos" || estado === "todos" ? "No hay casos con estos filtros." : "No hay casos en este estado.";
     box.innerHTML = `<p class="nota">${msg}</p>`;
     return;
   }
@@ -1098,6 +1098,7 @@ async function watchJob() {
       if (job.status === "error") avisar(`El proceso terminó con error: ${job.error}`);
       await Promise.all([loadFilterOptions(), loadRules().catch(() => null), refreshAll()]);
       refrescarVista();
+      if (state.vista !== "inicio") loadInicio().catch((err) => console.error(err)); // números de la barra y aviso de base vacía
       if (job.status !== "error") avisar("Datos al día.");
     }
     break;
