@@ -25,6 +25,8 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+/* Lo que solo existe en tu computador o solo en internet (publico.js pone la clase) */
+.es-publico [data-solo-local], html:not(.es-publico) [data-solo-publico] { display: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }

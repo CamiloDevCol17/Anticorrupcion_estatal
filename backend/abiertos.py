@@ -248,7 +248,7 @@ def senales(p: dict[str, Any], h: dict[str, Any] | None) -> tuple[list[dict[str,
                               "¿Qué cambió en los requisitos de este proceso para que participen más proponentes que en los anteriores?", "seleccion"))
         if h["competidos"] >= 8 and h["unicos"] / h["competidos"] >= 0.6:
             out.append(_s("ENTIDAD_SIN_COMPETENCIA", 10, "A esta entidad casi siempre le llega una sola oferta",
-                          f"En {h['unicos']} de {h['competidos']} procesos con convocatoria de tu base hubo un solo oferente.",
+                          f"En {h['unicos']} de {h['competidos']} procesos con convocatoria que revisó Vigía hubo un solo oferente.",
                           "¿Qué medidas tomó la entidad para atraer más oferentes y qué requisitos revisó?", "seleccion"))
         if h["adiciones"] >= 3:
             out.append(_s("ENTIDAD_ADICIONA", 8, "Suele aumentar el valor después de adjudicar",
@@ -256,7 +256,7 @@ def senales(p: dict[str, Any], h: dict[str, Any] | None) -> tuple[list[dict[str,
                           "¿Cómo se calcularon las cantidades y el presupuesto para no tener que adicionar el contrato después?", "planeacion"))
         if h["altos"] >= 10 and h["altos"] / h["contratos"] >= 0.05:
             out.append(_s("ENTIDAD_EN_RIESGO", 6, "Entidad con varios contratos en riesgo alto",
-                          f"{h['altos']} de sus {h['contratos']:,} contratos en tu base tienen riesgo alto o crítico.".replace(",", "."),
+                          f"{h['altos']} de sus {h['contratos']:,} contratos en Vigía tienen riesgo alto o crítico.".replace(",", "."),
                           "", "ciudadania"))
         if parecidos:
             c = parecidos[0]
@@ -418,7 +418,7 @@ def observacion(p: dict[str, Any], peticionario: dict[str, Any] | None = None) -
     entrada = (f"Yo, {pet['nombre']}, en ejercicio de la vigilancia ciudadana de la contratación pública (arts. 23 y 270 de la Constitución "
                f"Política y art. 66 de la Ley 80 de 1993), presento observaciones al proceso {ref}, publicado en SECOP II por "
                f"{p['entidad']} con el objeto «{objeto[:300]}», por {_money(p['cuantia'])}.")
-    puntos = [f"{s['detalle']} {s['pregunta']}".replace("de tu base", "de los publicados en SECOP II que consulté")
+    puntos = [f"{s['detalle']} {s['pregunta']}".replace("que revisó Vigía", "publicados en SECOP II que consulté")
               for s in p["senales"] if s["pregunta"]]
     if not puntos:
         puntos = ["¿Cuál es el análisis del sector y el estudio de mercado que sustentan el presupuesto oficial?",

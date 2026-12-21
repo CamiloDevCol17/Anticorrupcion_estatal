@@ -14,7 +14,19 @@ import io
 import sqlite3
 from typing import Any, Iterable
 
-from irregularity_engine import RULES, SIN_ERRORES_DE_VALOR, VALOR_ORDEN, VALOR_SEGURO
+import db
+from irregularity_engine import RULES, VALOR_ORDEN, VALOR_SEGURO
+
+# De dónde salen las listas y las sumas. La base de la versión pública trae la tabla «lista»: una fila corta por contrato, con su
+# riesgo y su valor ya depurado, para que un servidor pequeño no tenga que recorrer los contratos completos.
+if db.SOLO_LECTURA:
+    SOLOS = CON_RIESGO = CON_ALERTAS = "lista c"
+    RS, VALOR, POR_VALOR = "c", "c.valor_seguro", "c.valor_orden"
+else:
+    SOLOS = "contratos c"
+    CON_RIESGO = "contratos c LEFT JOIN risk_scores rs ON rs.id_contrato = c.id_contrato"
+    CON_ALERTAS = "risk_scores rs JOIN contratos c ON c.id_contrato = rs.id_contrato"
+    RS, VALOR, POR_VALOR = "rs", VALOR_SEGURO, VALOR_ORDEN
 
 ORDERS = {
     "prioridad": "rs.priority DESC",
@@ -76,13 +88,13 @@ def ranking(conn: sqlite3.Connection, by: str, where_sql: str, params: list[Any]
         f"""
         SELECT {key} AS clave, {label} AS nombre,
                COUNT(*) AS num_contratos,
-               COALESCE(SUM({VALOR_SEGURO}), 0) AS valor_total,
-               SUM(CASE WHEN rs.risk_level IN ('alto','critico') THEN 1 ELSE 0 END) AS contratos_riesgo_alto,
-               COALESCE(SUM(CASE WHEN rs.risk_level IN ('alto','critico') AND {SIN_ERRORES_DE_VALOR} THEN c.valor_del_contrato END), 0) AS valor_riesgo_alto,
-               ROUND(AVG(COALESCE(rs.total_score, 0)), 1) AS riesgo_promedio,
-               MAX(COALESCE(rs.total_score, 0)) AS riesgo_maximo,
-               COALESCE(SUM(rs.alert_count), 0) AS alertas
-        FROM contratos c LEFT JOIN risk_scores rs ON rs.id_contrato = c.id_contrato
+               COALESCE(SUM({VALOR}), 0) AS valor_total,
+               SUM(CASE WHEN {RS}.risk_level IN ('alto','critico') THEN 1 ELSE 0 END) AS contratos_riesgo_alto,
+               COALESCE(SUM(CASE WHEN {RS}.risk_level IN ('alto','critico') THEN {VALOR} END), 0) AS valor_riesgo_alto,
+               ROUND(AVG(COALESCE({RS}.total_score, 0)), 1) AS riesgo_promedio,
+               MAX(COALESCE({RS}.total_score, 0)) AS riesgo_maximo,
+               COALESCE(SUM({RS}.alert_count), 0) AS alertas
+        FROM {CON_RIESGO}
         {where}
         GROUP BY clave
         HAVING alertas > 0

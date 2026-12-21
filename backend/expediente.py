@@ -28,10 +28,12 @@ import os
 import sqlite3
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
+import db
 import registros
 from legal import SENALES_EXPEDIENTE
 
@@ -313,9 +315,17 @@ def analizar(datos: dict[str, Any], id_contrato: str, hoy: date | None = None,
 # Punto de entrada con caché
 # ---------------------------------------------------------------------------
 
+# En la versión pública la base no se puede escribir: las últimas consultas se recuerdan solo mientras el servidor está encendido.
+_RECIENTES: OrderedDict[str, tuple[str, str]] = OrderedDict()
+MAX_RECIENTES = 300
+
+
 def guardado(conn: sqlite3.Connection, id_contrato: str) -> dict[str, Any] | None:
-    init_tables(conn)
-    r = conn.execute("SELECT datos, actualizado FROM expedientes WHERE id_contrato = ?", (id_contrato,)).fetchone()
+    if db.SOLO_LECTURA:
+        r = _RECIENTES.get(id_contrato)
+    else:
+        init_tables(conn)
+        r = conn.execute("SELECT datos, actualizado FROM expedientes WHERE id_contrato = ?", (id_contrato,)).fetchone()
     if not r:
         return None
     out = json.loads(r[0])
@@ -325,7 +335,6 @@ def guardado(conn: sqlite3.Connection, id_contrato: str) -> dict[str, Any] | Non
 
 def obtener(conn: sqlite3.Connection, id_contrato: str, refrescar: bool = False, abrir: Abrir | None = None,
             hoy: date | None = None) -> dict[str, Any]:
-    init_tables(conn)
     previo = guardado(conn, id_contrato)
     ahora = datetime.now(timezone.utc).replace(tzinfo=None)
     if previo and not refrescar and datetime.fromisoformat(previo["actualizado"]) > ahora - timedelta(hours=HORAS_CACHE):
@@ -346,9 +355,14 @@ def obtener(conn: sqlite3.Connection, id_contrato: str, refrescar: bool = False,
         ant = {"siri": ant["siri"] + [dict(x, de="representante legal") for x in rep["siri"]], "multas": ant["multas"]}
     res = analizar(datos, id_contrato, hoy=hoy, alertas_locales=alertas, antecedentes=ant)
     actualizado = ahora.isoformat(timespec="seconds")
-    conn.execute("INSERT OR REPLACE INTO expedientes (id_contrato, datos, actualizado) VALUES (?, ?, ?)",
-                 (id_contrato, json.dumps(res, ensure_ascii=False), actualizado))
-    conn.commit()
+    if db.SOLO_LECTURA:
+        _RECIENTES[id_contrato] = (json.dumps(res, ensure_ascii=False), actualizado)
+        while len(_RECIENTES) > MAX_RECIENTES:
+            _RECIENTES.popitem(last=False)
+    else:
+        conn.execute("INSERT OR REPLACE INTO expedientes (id_contrato, datos, actualizado) VALUES (?, ?, ?)",
+                     (id_contrato, json.dumps(res, ensure_ascii=False), actualizado))
+        conn.commit()
     res["actualizado"] = actualizado
     res["en_cache"] = False
     return res

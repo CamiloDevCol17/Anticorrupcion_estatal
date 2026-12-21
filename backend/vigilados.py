@@ -68,7 +68,10 @@ def _condicion(v: sqlite3.Row | dict[str, Any], alias: str = "c") -> tuple[str, 
     if v["tipo"] == "municipio":  # «Municipio|Departamento»: hay municipios con el mismo nombre en varios departamentos
         muni, _, depto = clave.partition("|")
         return (f"{alias}.municipio = ? AND {alias}.departamento = ?", [muni, depto]) if depto else (f"{alias}.municipio = ?", [muni])
-    return db.filtro_texto([f"{alias}.objeto_del_contrato"], clave)
+    sql, params = db.filtro_texto([f"{alias}.objeto_del_contrato"], clave)
+    if db.SOLO_LECTURA and db.filtro_fts(clave):  # el índice descarta casi todo antes de comparar el texto
+        return f"{alias}.rowid IN (SELECT rowid FROM busca_contratos WHERE busca_contratos MATCH ?) AND {sql}", [db.filtro_fts(clave), *params]
+    return sql, params
 
 
 def _condicion_abiertos(conn: sqlite3.Connection, v: sqlite3.Row | dict[str, Any]) -> tuple[str, list[Any]] | None:

@@ -3,7 +3,7 @@
 // denuncia, lote y eventos. contrato.js y vistas.js se cargan antes.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "11"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "12"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -50,6 +50,8 @@ const fmtDate = (isoStr) => {
 };
 
 async function apiGet(path) {
+  const publica = Publico.atender("GET", path);
+  if (publica) return publica;
   const res = await fetch(`${API_BASE}${path}`);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -107,7 +109,12 @@ async function checkHealth() {
   for (const base of [...new Set(candidates)]) {
     try {
       const res = await fetch(`${base}/api/health`);
-      if (res.ok && (await res.json()).status === "ok") {
+      const salud = res.ok ? await res.json() : {};
+      if (salud.publico) {
+        API_BASE = base;
+        return await Publico.activar(salud);
+      }
+      if (salud.status === "ok") {
         API_BASE = base;
         el.className = "conexion is-ok";
         text.textContent = "Conectado";
@@ -155,7 +162,7 @@ async function loadRules() {
 
 function updateExportLinks() {
   const base = baseFilterParams();
-  document.getElementById("exp-todos").href = `${API_BASE}/api/export/contratos.csv${buildQuery({ ...base, nivel: state.filters.nivel || "todos", regla: state.filters.regla, orden: state.filters.orden, limit: 100000 })}`;
+  document.getElementById("exp-todos").href = `${API_BASE}/api/export/contratos.csv${buildQuery({ ...base, nivel: state.filters.nivel || "todos", regla: state.filters.regla, orden: state.filters.orden, limit: Publico.activo() ? 5000 : 100000 })}`;
   document.getElementById("exp-proveedores").href = `${API_BASE}/api/export/proveedores.csv${buildQuery(base)}`;
   document.getElementById("exp-entidades").href = `${API_BASE}/api/export/entidades.csv${buildQuery(base)}`;
 }
@@ -204,15 +211,20 @@ function loadPeticionario() {
 // Cualquier bloque [data-pet-campos] se llena con los campos del firmante
 function camposPeticionario(el) {
   el.innerHTML = `<div class="pet-grid">${CAMPOS_PET.map(([k, t, auto]) => `<label class="campo"><span>${t}</span><input data-pet="${k}" autocomplete="${auto}" value="${escapeHtml(state.peticionario[k] || "")}" /></label>`).join("")}</div>
-    <p class="nota">Se guardan solo en este navegador. Si los dejas vacíos, la carta sale con esos espacios en amarillo para llenarlos a mano.</p>`;
+    <p class="nota">Se guardan solo en este navegador.<span data-solo-publico> Al descargar una carta se envían a Vigía únicamente para escribirla; no quedan guardados.</span> Si los dejas vacíos, la carta sale con esos espacios en amarillo para llenarlos a mano.</p>`;
 }
 
 async function downloadPost(path, body, fallbackName) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const pedido = Publico.documento(path, body) || fetch(`${API_BASE}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  return guardarArchivo(pedido, fallbackName);
+}
+
+async function guardarArchivo(pedido, fallbackName) {
+  const res = await pedido;
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `Error ${res.status}`);
@@ -246,6 +258,8 @@ const ESTADOS = {
 };
 
 async function apiSend(method, path, body) {
+  const publica = Publico.atender(method, path, body);
+  if (publica) return publica;
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers: { "Content-Type": "application/json" },
@@ -421,14 +435,14 @@ function revisionCasoHtml(c) {
       const estado = r
         ? `<span class="nivel nivel--${r.nivel}">revisado: ${r.hallazgos.length} hallazgo(s)${r.con_ia ? " · con IA" : ""}</span>`
         : `<span class="caso__meta">sin revisar</span>`;
-      return `<tr><td><button type="button" class="link-btn" data-alerts="${escapeHtml(x.id_contrato)}">${escapeHtml(x.id_contrato)}</button></td><td class="num">${fmtCOP(x.valor_del_contrato)}</td><td>${estado}</td><td>${enlaceSecop(x.urlproceso, "SECOP II ↗")}</td>
-        <td><button class="btn btn--small" data-revisar="${escapeHtml(x.id_contrato)}" data-revisar-caso="${c.id}">${r ? "Ver / repetir" : "Revisar documentos"}</button></td></tr>`;
+      return `<tr><td><button type="button" class="link-btn" data-alerts="${escapeHtml(x.id_contrato)}">${escapeHtml(x.id_contrato)}</button></td><td class="num">${fmtCOP(x.valor_del_contrato)}</td><td data-solo-local>${estado}</td><td>${enlaceSecop(x.urlproceso, "SECOP II ↗")}</td>
+        <td data-solo-local><button class="btn btn--small" data-revisar="${escapeHtml(x.id_contrato)}" data-revisar-caso="${c.id}">${r ? "Ver / repetir" : "Revisar documentos"}</button></td></tr>`;
     })
     .join("");
   return `
     <h3>Contratos de este caso</h3>
-    <p class="ruta__detalle">Abre cada contrato para ver su ruta, o deja que Vigía lea sus documentos: lo que encuentre entra solo en las cartas.</p>
-    <table class="compact"><thead><tr><th>Contrato</th><th class="num">Valor</th><th>Documentos</th><th></th><th></th></tr></thead><tbody>${filas}</tbody></table>
+    <p class="ruta__detalle">Abre cada contrato para ver su ruta<span data-solo-local>, o deja que Vigía lea sus documentos: lo que encuentre entra solo en las cartas</span>.</p>
+    <table class="compact"><thead><tr><th>Contrato</th><th class="num">Valor</th><th data-solo-local>Documentos</th><th></th><th data-solo-local></th></tr></thead><tbody>${filas}</tbody></table>
     ${c.contratos.length > 12 ? `<p class="ruta__detalle">Se muestran 12 de ${c.contratos.length} contratos.</p>` : ""}
     ${revs
       .filter((r) => r.hallazgos.length)
@@ -1010,7 +1024,7 @@ function htmlExpediente(x) {
   return `
     <div class="expediente__cabecera">
       <p class="expediente__titulo">Línea de tiempo</p>
-      <button class="btn btn--small" type="button" data-refrescar-expediente="${escapeHtml(x.id_contrato)}">Actualizar</button>
+      <button class="btn btn--small" type="button" data-solo-local data-refrescar-expediente="${escapeHtml(x.id_contrato)}">Actualizar</button>
     </div>
     ${lineas ? `<ol class="timeline">${lineas}</ol>` : `<p class="modal__ctx">SECOP II no tiene fechas del proceso para este contrato.</p>`}
     ${senales ? `<p class="expediente__titulo">Señales para revisar</p>${senales}` : `<p class="modal__ctx">El expediente de SECOP II no muestra señales adicionales.</p>`}
@@ -1162,18 +1176,32 @@ function readFilters() {
   };
 }
 
-function refreshAll() {
-  updateExportLinks();
-  return Promise.allSettled([
+// Qué carga cada sección. Al cambiar un filtro se carga la que está abierta; las demás, cuando la persona entra a ellas.
+const POR_VISTA = {
+  contratos: () => [loadTable(), Publico.activo() ? null : loadSummary()],
+  casos: () => [loadCasos()],
+  estadisticas: () => [
     loadSummary(),
-    loadCasos(),
-    loadTable(),
     loadRankings(),
     loadTimeline(),
     loadModalidades(),
     loadTop("entidades", "chart-entidades"),
     loadTop("proveedores", "chart-proveedores"),
-  ]).then((results) => results.filter((r) => r.status === "rejected").forEach((r) => console.error(r.reason)));
+  ],
+};
+const porCargar = new Set();
+
+function cargarPendiente() {
+  if (!porCargar.delete(state.vista)) return Promise.resolve();
+  return Promise.allSettled(POR_VISTA[state.vista]()).then((rs) => rs.filter((r) => r.status === "rejected").forEach((r) => console.error(r.reason)));
+}
+
+function refreshAll() {
+  updateExportLinks();
+  Publico.notas();
+  Object.keys(POR_VISTA).forEach((v) => porCargar.add(v));
+  if (!Publico.activo() && state.vista !== "casos") loadCasos().catch((err) => console.error(err)); // el número de casos de la barra
+  return cargarPendiente();
 }
 
 function applyFilters(e) {
@@ -1535,7 +1563,7 @@ function denunciaHtml(d) {
   const id = d.id_contrato;
   if (!d.hallazgos.length) {
     return `<section class="denuncia"><h4>Denuncia sin dar tu nombre</h4>
-      <p class="ruta__detalle">Todavía no hay hallazgos para denunciar. Haz la <button class="link-btn" data-revisar="${escapeHtml(id)}">revisión de documentos</button> para que Vigía los busque.</p></section>`;
+      <p class="ruta__detalle">Todavía no hay hallazgos para denunciar. <span data-solo-local>Haz la <button class="link-btn" data-revisar="${escapeHtml(id)}">revisión de documentos</button> para que Vigía los busque.</span><span data-solo-publico>Primero pídele explicaciones a la entidad: su respuesta puede darte los hechos que faltan.</span></p></section>`;
   }
   const n = d.hallazgos.length;
   const destHtml = (x, i) => {
@@ -1575,7 +1603,7 @@ function denunciaHtml(d) {
       <h4>Denuncia sin dar tu nombre</h4>
       <a class="btn btn--small" href="${API_BASE}/api/lote/denuncias.zip?ids=${encodeURIComponent(id)}" download>Descargar todo (.zip)</a>
     </div>
-    <p class="ruta__detalle">Vigía ya escribió la denuncia en primera persona, con ${n} hecho${n === 1 ? "" : "s"}${d.con_citas ? ", las citas textuales y los pantallazos de las páginas donde constan" : " tomados de los datos abiertos de SECOP II"}. ${d.con_citas ? "" : "Si revisas los documentos, agrega las citas y los pantallazos. "}El PDF <strong>no lleva tu nombre ni tus datos</strong>.</p>
+    <p class="ruta__detalle">Vigía ya escribió la denuncia en primera persona, con ${n} hecho${n === 1 ? "" : "s"}${d.con_citas ? ", las citas textuales y los pantallazos de las páginas donde constan" : " tomados de los datos abiertos de SECOP II"}. ${d.con_citas ? "" : `<span data-solo-local>Si revisas los documentos, agrega las citas y los pantallazos. </span>`}El PDF <strong>no lleva tu nombre ni tus datos</strong>.</p>
     <details class="denuncia__consejos"><summary class="caso__meta">Cómo enviarla sin revelar tu identidad</summary>
       <ol class="ruta__detalle"><li>Crea un correo solo para esto (por ejemplo Proton Mail o Tuta), sin tu nombre.</li><li>Descarga el PDF, léelo y adjúntalo.</li><li>Abre el correo ya escrito (o copia el texto) y no agregues datos personales.</li><li>Si la autoridad no tiene correo, usa el formulario de su sitio web.</li></ol></details>
     ${dests}
@@ -1713,12 +1741,14 @@ async function iniciarLote(btn) {
 // Navegación por pasos (vistas)
 // ---------------------------------------------------------------------
 
-const VISTAS = ["inicio", "contratos", "abiertos", "casos", "vigilancia", "lote", "estadisticas", "estado"];
+const VISTAS = ["inicio", "contratos", "abiertos", "casos", "vigilancia", "lote", "estadisticas", "estado", "acerca"];
+const VISTAS_LOCALES = ["lote", "estado"]; // no existen en la versión de internet
 const VISTAS_ANTES = { riesgo: "contratos", expedientes: "contratos" }; // enlaces guardados de la versión anterior
 
 function mostrarVista(v, { arriba = true } = {}) {
   v = VISTAS_ANTES[v] || v;
   if (!VISTAS.includes(v)) v = "inicio";
+  if (Publico.activo() && VISTAS_LOCALES.includes(v)) v = "acerca";
   document.querySelectorAll("[data-vista]").forEach((el) => (el.hidden = !el.dataset.vista.split(" ").includes(v)));
   document.querySelectorAll("[data-solo-contratos]").forEach((el) => (el.hidden = v !== "contratos"));
   // Los filtros son los mismos en varias vistas: se ponen siempre debajo del título de la que está abierta
@@ -1740,6 +1770,7 @@ function mostrarVista(v, { arriba = true } = {}) {
 // Carga lo que solo se necesita al entrar a cada vista
 function refrescarVista() {
   if (!state.lista) return; // todavía no hay conexión
+  cargarPendiente();
   const cargar = { inicio: loadInicio, abiertos: loadAbiertos, vigilancia: loadVigilancia, estado: loadEstado }[state.vista];
   if (cargar) Promise.resolve(cargar()).catch((err) => console.error(err));
 }
@@ -1762,15 +1793,20 @@ async function init() {
   window.addEventListener("hashchange", () => mostrarVista((location.hash || "").slice(1), { arriba: false }));
   await checkHealth();
   state.lista = true;
-  loadIAEstado();
-  pollLote();
+  const publica = Publico.activo();
+  if (publica) mostrarVista(state.vista, { arriba: false });
+  else {
+    loadIAEstado();
+    pollLote();
+  }
   await Promise.allSettled([loadRules(), loadFilterOptions()]);
   readFilters();
   marcarSegmento();
+  Publico.abrirEnlace();
   refrescarVista();
   if (state.vista !== "inicio") loadInicio(); // números de la barra de secciones
   await refreshAll();
-  watchJob(); // si hay una sincronización automática en curso, mostrar progreso
+  if (!publica) watchJob(); // si hay una sincronización automática en curso, mostrar progreso
 }
 
 init();

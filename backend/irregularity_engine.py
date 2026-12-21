@@ -414,9 +414,10 @@ class IrregularityEngine:
         self.context: dict[str, Any] = {}
         self._lock = threading.Lock()
         self.progress: dict[str, Any] = {"running": False}
-        with self.connection() as conn:
-            db.init_schema(conn)
-            self._ensure_tables(conn)
+        if not db.SOLO_LECTURA:
+            with self.connection() as conn:
+                db.init_schema(conn)
+                self._ensure_tables(conn)
 
     # -- infraestructura -------------------------------------------------
 
@@ -600,7 +601,9 @@ class IrregularityEngine:
         )
         for _, group in itertools.groupby(rows, key=lambda r: (r["nombre_entidad"], r["prov"])):
             contracts = [(r, _d(r["f"])) for r in group]
-            contracts = [c for c in contracts if c[1]]
+            # Fraccionar es partir una compra en pedazos pequeños. Uno que por sí solo supera la menor cuantía más alta que existe
+            # (1.000 SMMLV, art. 2 numeral 2 literal b Ley 1150) no esconde nada: de su valor se ocupa R2.
+            contracts = [c for c in contracts if c[1] and (c[0]["valor_del_contrato"] or 0) <= 1000 * smmlv(self.config, c[1].year)]
             if len(contracts) < 4:
                 continue
             j = 0
@@ -1213,6 +1216,8 @@ class IrregularityEngine:
             tipo, objeto = db.normalize_text(r["t"]), db.normalize_text(r["o"])
             if "interventor" in tipo or "interventor" in objeto[:160] or "concesion" in tipo:
                 continue  # art. 85 Ley 1474 (interventorías) y reglas propias de las concesiones
+            if tipo.startswith("venta") or "enajenacion" in db.normalize_text(r["m"]):
+                continue  # la entidad vende: que le paguen más que el precio base es bueno
             # Si el contrato se firmó por el presupuesto oficial (bolsa agotable), esa es su base.
             inicial = max(r["adj"], r["base"] or 0)
             veces = r["v"] / inicial

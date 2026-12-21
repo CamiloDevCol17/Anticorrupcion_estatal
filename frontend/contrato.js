@@ -142,13 +142,30 @@ function senalHtml(a, nombres) {
 
 function cambiosHtml(cambios) {
   if (!cambios || !cambios.length) return "";
-  return `<h3>Qué cambió desde que lo tienes en tu base</h3>
+  return `<h3>Qué cambió desde que Vigía lo sigue</h3>
     <ul class="cambios">${cambios
       .map((x) => {
         const v = (y) => (/valor/i.test(x.campo) && !isNaN(Number(y)) ? fmtCOP(Number(y)) : /fecha/i.test(x.campo) ? fechaCorta(y) : y || "vacío");
         return `<li><strong>${escapeHtml(x.nombre)}</strong>: ${escapeHtml(v(x.antes))} → ${escapeHtml(v(x.ahora))} <span class="nota">(${fechaCorta(x.detectado)})</span></li>`;
       })
       .join("")}</ul>`;
+}
+
+// En la versión de internet los documentos se abren en SECOP II: leerlos todos con la máquina solo se hace en tu computador.
+function documentosPublico(c) {
+  return `<div data-solo-publico>
+      <h3>Lee tú los documentos</h3>
+      <p>Los estudios previos, el pliego, el contrato, las pólizas y los informes están en SECOP II y cualquiera puede abrirlos.</p>
+      ${enlaceSecop(c.urlproceso, "Abrir el expediente en SECOP II ↗")}
+      <h4>Qué mirar</h4>
+      <ul>
+        <li>Si el objeto dice con claridad qué se compra, cuánto y para cuándo.</li>
+        <li>De dónde salió el precio: los estudios previos deben explicarlo.</li>
+        <li>Si pidieron requisitos que solo una empresa podía cumplir.</li>
+        <li>Si los informes y las fotos muestran que el trabajo sí se hizo.</li>
+      </ul>
+      <p class="nota">La versión de Vigía para tu computador es gratis y lee esos documentos por ti, también los escaneados. <a class="link" data-repo href="https://github.com/CamiloDevCol17/Anticorrupcion_estatal" target="_blank" rel="noopener">Cómo instalarla ↗</a></p>
+    </div>`;
 }
 
 function contratoHtml(d, id) {
@@ -161,12 +178,12 @@ function contratoHtml(d, id) {
   const resto = importantes.length ? debiles : [];
   const nombres = [c.proveedor_adjudicado, c.nombre_entidad];
   const prov = d.proveedor && d.proveedor.contratos > 1
-    ? `${fmtNum(d.proveedor.contratos)} contratos en tu base por ${fmtCOPShort(d.proveedor.valor_total)}`
-    : "Es su único contrato en tu base";
+    ? `${fmtNum(d.proveedor.contratos)} contratos en Vigía por ${fmtCOPShort(d.proveedor.valor_total)}`
+    : "Es su único contrato en Vigía";
   const dato = (t, v, extra = "") => `<div><dt>${t}</dt><dd>${v}${extra ? `<small>${extra}</small>` : ""}</dd></div>`;
   return `
     <div class="contrato-top">
-      <div class="contrato-top__fila">${riskBadge(d.risk_level, d.risk_score)} <span class="nota">${escapeHtml(id)}</span> ${enlaceSecop(c.urlproceso)}</div>
+      <div class="contrato-top__fila">${riskBadge(d.risk_level, d.risk_score)} <span class="nota">${escapeHtml(id)}</span> ${enlaceSecop(c.urlproceso)} ${Publico.botonCompartir(`contrato=${encodeURIComponent(id)}`, `Mira este contrato de ${nombreLegible(c.nombre_entidad)} por ${fmtCOPShort(c.valor_del_contrato)}`)}</div>
       <h3 class="contrato-top__objeto">${escapeHtml(fraseLegible(c.objeto_del_contrato, [c.municipio, c.departamento]))}</h3>
       <dl class="partes">
         ${dato("Quién paga", botonFicha("entidad", c.nombre_entidad, c.nombre_entidad), escapeHtml(lugar))}
@@ -203,7 +220,7 @@ function contratoHtml(d, id) {
           ${dato("Empieza y termina", `${fmtDate(c.fecha_inicio)} a ${fmtDate(c.fecha_fin)}`)}
           ${dato("Pagado hasta ahora", c.valor_pagado != null ? fmtCOP(c.valor_pagado) : "Sin dato", c.valor_pagado ? "" : "Muchas entidades no registran los pagos en SECOP II.")}
           ${dato("Quién lo supervisa", escapeHtml(c.supervisor_nombre ? nombreLegible(c.supervisor_nombre) : "SECOP II no lo muestra"))}
-          ${dato("Documento del contratista", escapeHtml(c.documento_proveedor || "Sin dato"))}
+          ${Publico.activo() && !c.documento_proveedor ? "" : dato("Documento del contratista", escapeHtml(c.documento_proveedor || "Sin dato"))}
           ${d.rues ? dato("Registro mercantil", `Matrícula del ${escapeHtml(d.rues.fecha_matricula)}`, escapeHtml([d.rues.municipio_matricula, d.rues.estado_matricula].filter(Boolean).join(" · "))) : ""}
         </dl>
       </div>
@@ -213,10 +230,13 @@ function contratoHtml(d, id) {
       </div>
       <div data-pane="precio" data-cargar="precio" data-id="${escapeHtml(id)}" hidden><p class="nota"><span class="spinner"></span> Buscando contratos parecidos…</p></div>
       <div data-pane="documentos" hidden>
+        ${documentosPublico(c)}
+        <div data-solo-local>
         <h3>Vigía lee los documentos por ti</h3>
         <p>Trae de SECOP II los estudios previos, el pliego, el contrato, las pólizas y los informes, o súbelos tú. Vigía los lee, también los escaneados, y te muestra lo que no cuadra con la cita y la página.</p>
         <button type="button" class="btn btn--primary" data-revisar="${escapeHtml(id)}">Revisar los documentos</button>
         <p class="nota">Lo que encuentre se agrega a las cartas y a la denuncia de este contrato.</p>
+        </div>
       </div>
     </div>`;
 }
@@ -312,7 +332,7 @@ function pasoExtra(r, p) {
     return `
       ${p.anonima ? `<div data-denuncia="${escapeHtml(id)}"></div><h4>Si prefieres firmarla</h4>` : ""}
       <ul class="autoridades">${cartas}</ul>
-      ${p.anonima ? radicarForm(r, "escalado", "¿Ya denunciaste?", aut) : `<button type="button" class="btn btn--small" data-revisar="${escapeHtml(id)}">Buscar problemas en los documentos</button>`}`;
+      ${p.anonima ? radicarForm(r, "escalado", "¿Ya denunciaste?", aut) : `<button type="button" class="btn btn--small" data-solo-local data-revisar="${escapeHtml(id)}">Buscar problemas en los documentos</button>`}`;
   }
   if (p.n === 4) {
     return `<div class="demandas">${(p.demandas || [])
@@ -570,6 +590,7 @@ function fichaHtml(f) {
       <div class="acciones">
         <button type="button" class="btn${f.vigilado_id ? "" : " btn--primary"}" data-vigilar-tipo="${f.tipo}" data-vigilar-clave="${escapeHtml(f.clave)}" data-vigilar-nombre="${escapeHtml(f.nombre)}" data-vigilado="${f.vigilado_id || ""}">${f.vigilado_id ? "Dejar de vigilar" : "Vigilar"}</button>
         <a class="btn" href="${API_BASE}/api/ficha/${f.tipo}/informe.pdf?clave=${encodeURIComponent(f.clave)}" download>Descargar informe (PDF)</a>
+        ${Publico.botonCompartir(`ficha=${f.tipo}&clave=${encodeURIComponent(f.clave)}`, `Mira en qué contrata ${nombreLegible(f.nombre)}`)}
         <button type="button" class="btn" data-ver-contratos="${f.tipo}" data-ver-clave="${escapeHtml(f.clave)}" data-ver-nombre="${escapeHtml(f.nombre)}">Ver sus contratos</button>
       </div>
     </div>

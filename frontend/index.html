@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css?v=11" />
+<link rel="stylesheet" href="styles.css?v=12" />
 </head>
 <body>
 <a class="saltar" href="#contenido">Saltar al contenido</a>
@@ -27,7 +27,7 @@
       <button type="button" class="conexion" id="db-status" data-ir="estado" title="Ver el estado de Vigía y hacer una copia de respaldo">
         <span class="dot" aria-hidden="true"></span><span id="db-status-text">Conectando…</span>
       </button>
-      <button id="f-scan" class="btn btn--primary" type="button" title="Trae de SECOP II los contratos nuevos y los que cambiaron, y los revisa">Actualizar datos</button>
+      <button id="f-scan" data-solo-local class="btn btn--primary" type="button" title="Trae de SECOP II los contratos nuevos y los que cambiaron, y los revisa">Actualizar datos</button>
     </div>
   </div>
   <nav class="nav" id="vistas" role="tablist" aria-label="Secciones de Vigía">
@@ -37,8 +37,9 @@
     <button type="button" role="tab" class="nav__tab" data-ir="casos">Casos y denuncias <span class="nav__badge" id="badge-casos"></span></button>
     <button type="button" role="tab" class="nav__tab" data-ir="vigilancia">Vigilancia <span class="nav__badge" id="badge-novedades"></span></button>
     <span class="nav__sep" aria-hidden="true"></span>
-    <button type="button" role="tab" class="nav__tab nav__tab--sec" data-ir="lote">Revisar muchos <span class="nav__badge" id="badge-lote"></span></button>
+    <button type="button" role="tab" class="nav__tab nav__tab--sec" data-solo-local data-ir="lote">Revisar muchos <span class="nav__badge" id="badge-lote"></span></button>
     <button type="button" role="tab" class="nav__tab nav__tab--sec" data-ir="estadisticas">Estadísticas</button>
+    <button type="button" role="tab" class="nav__tab nav__tab--sec" data-solo-publico data-ir="acerca">Acerca de</button>
   </nav>
 </header>
 
@@ -48,6 +49,11 @@
     <span class="spinner" aria-hidden="true"></span>
     <span id="scan-text">Trabajando…</span>
     <span class="scan-bar__nota">Puedes seguir usando la página.</span>
+  </div>
+
+  <div id="despertando" class="tarjeta tarjeta--aviso" hidden>
+    <h2><span class="spinner" aria-hidden="true"></span> Vigía está preparando los datos</h2>
+    <p>Está trayendo los contratos de todo el país. Suele tardar uno o dos minutos y esta página sigue sola.</p>
   </div>
 
   <div id="primer-uso" class="tarjeta tarjeta--aviso" hidden>
@@ -113,6 +119,7 @@
         <li><strong>Actúa</strong><span>Cada contrato te dice a quién pedirle explicaciones, dónde denunciar y cómo demandar, con las cartas ya escritas.</span></li>
       </ol>
       <p class="nota" id="in-base"></p>
+      <p class="nota" data-solo-publico>No necesitas registrarte. Lo que vigilas y las cartas que envías quedan guardados solo en este navegador. <button type="button" class="link-btn" data-ir="acerca">Cómo funciona y cómo se cuida tu privacidad</button></p>
     </div>
   </section>
 
@@ -170,6 +177,7 @@
           </select></label>
       </div>
     </header>
+    <p class="nota" id="nota-contratos" data-solo-publico></p>
     <div id="lista-contratos" class="lista"><p class="nota">Cargando…</p></div>
     <footer class="paginas">
       <button id="p-prev" class="btn" type="button">← Anterior</button>
@@ -186,7 +194,7 @@
         <h1>Abiertos hoy: todavía se pueden corregir</h1>
         <p>Estos procesos aún no tienen ganador. Si algo no cuadra, cualquier persona puede enviar una observación y la entidad debe responderla antes de contratar.</p>
       </div>
-      <div class="titulo__der"><button type="button" class="btn" id="ab-actualizar">Buscar otra vez en SECOP II</button></div>
+      <div class="titulo__der" data-solo-local><button type="button" class="btn" id="ab-actualizar">Buscar otra vez en SECOP II</button></div>
     </header>
     <form class="filtros" id="ab-form">
       <div class="filtros__fila">
@@ -214,7 +222,7 @@
         <h1>Casos y denuncias</h1>
         <p>Vigía junta los contratos con más señales entre una misma entidad y un mismo contratista, y te deja listas las cartas para actuar.</p>
       </div>
-      <div class="titulo__der"><button class="btn" id="casos-zip" type="button">Descargar las cartas de esta lista (.zip)</button></div>
+      <div class="titulo__der" data-solo-local><button class="btn" id="casos-zip" type="button">Descargar las cartas de esta lista (.zip)</button></div>
     </header>
     <div id="seg-resumen"></div>
     <details class="plegable" id="pet-form">
@@ -301,7 +309,7 @@
 
   <!-- ===================== ESTADÍSTICAS ===================== -->
   <section data-vista="estadisticas" hidden>
-    <header class="titulo"><div><h1>Estadísticas</h1><p>Resumen de los contratos que tienes guardados. Usa los filtros para ver solo un lugar o unas fechas.</p></div></header>
+    <header class="titulo"><div><h1>Estadísticas</h1><p>Resumen de los contratos. Usa los filtros para ver solo un lugar o unas fechas.</p><p class="nota" id="nota-estadisticas" data-solo-publico></p></div></header>
     <dl class="cifras">
       <div><dt>Contratos</dt><dd id="s-total">—</dd></div>
       <div><dt>Valor total</dt><dd id="s-valor">—</dd></div>
@@ -372,8 +380,44 @@
     </div>
   </section>
 
+  <!-- ===================== ACERCA DE (solo en internet) ===================== -->
+  <section data-vista="acerca" hidden>
+    <header class="titulo"><div><h1>Acerca de Vigía</h1><p>Una herramienta ciudadana y gratuita, hecha con datos abiertos y con su código a la vista. No es una página oficial del Estado.</p></div></header>
+    <div class="rejilla">
+      <article class="tarjeta">
+        <h2>De dónde salen los datos</h2>
+        <p id="acerca-datos"></p>
+        <p id="acerca-publicados"></p>
+        <p class="nota">Fuentes: SECOP II (Colombia Compra Eficiente) y los registros públicos de sanciones, en datos.gov.co.</p>
+      </article>
+      <article class="tarjeta">
+        <h2>Qué es una alerta</h2>
+        <p>Es algo que vale la pena preguntar: un precio fuera de lo normal, una adición muy grande, muchos contratos seguidos a la misma empresa.</p>
+        <p><strong>No es una acusación.</strong> Muchas tienen una explicación válida o son errores al registrar los datos. Por eso el primer paso siempre es pedirle explicaciones a la entidad.</p>
+      </article>
+      <article class="tarjeta">
+        <h2>Tu privacidad</h2>
+        <ul>
+          <li>No hay cuentas ni publicidad, y Vigía no guarda lo que buscas.</li>
+          <li>Lo que vigilas, tus radicados y tus datos para firmar quedan en este navegador. Se envían a Vigía solo para responderte o escribir tu carta, y no se guardan. Si borras los datos del navegador, se pierden.</li>
+          <li>La empresa donde está alojada la página (Render) puede registrar datos técnicos de la conexión, como la dirección IP. Las letras de la página vienen de Google Fonts.</li>
+          <li>Para que nadie las use mal, aquí no se muestran cédulas ni direcciones de personas.</li>
+        </ul>
+      </article>
+      <article class="tarjeta">
+        <h2>¿Hay un error?</h2>
+        <p>Si el dato está mal en SECOP II, pídele a la entidad que lo corrija: al día siguiente se corrige aquí también.</p>
+        <p>Si el error es de Vigía, o apareces aquí y quieres que se revise algo, <a class="link" data-repo="/issues" href="https://github.com/CamiloDevCol17/Anticorrupcion_estatal/issues" target="_blank" rel="noopener">escríbelo aquí ↗</a>. Lo que escribas ahí es público: no pongas datos personales.</p>
+      </article>
+      <article class="tarjeta tarjeta--ancha">
+        <h2>La versión para tu computador hace más</h2>
+        <p>Lee los documentos de cada contrato, también los escaneados, revisa muchos contratos de una vez y busca en más años. Es gratis y nada sale de tu equipo. <a class="link" data-repo href="https://github.com/CamiloDevCol17/Anticorrupcion_estatal" target="_blank" rel="noopener">Cómo instalarla ↗</a></p>
+      </article>
+    </div>
+  </section>
+
   <footer class="pie">
-    <p>Vigía usa los datos abiertos de SECOP II. Las señales son indicios para revisar, no acusaciones contra ninguna persona o entidad, y las guías no reemplazan a un abogado. <button type="button" class="link-btn" data-ir="estado">Estado y respaldo</button></p>
+    <p>Vigía usa los datos abiertos de SECOP II. Las señales son indicios para revisar, no acusaciones contra ninguna persona o entidad, y las guías no reemplazan a un abogado. <button type="button" class="link-btn" data-solo-local data-ir="estado">Estado y respaldo</button><button type="button" class="link-btn" data-solo-publico data-ir="acerca">Acerca de Vigía y tu privacidad</button></p>
   </footer>
 </main>
 
@@ -390,13 +434,14 @@
 </div>
 <div class="globo" id="globo" role="status" hidden></div>
 
-<script src="contrato.js?v=11"></script>
-<script src="vistas.js?v=11"></script>
-<script src="apps.js?v=11"></script>
+<script src="publico.js?v=12"></script>
+<script src="contrato.js?v=12"></script>
+<script src="vistas.js?v=12"></script>
+<script src="apps.js?v=12"></script>
 <script>
   // Si el navegador sigue usando un archivo viejo (caché), se avisa en vez de quedarse «Cargando…».
   setTimeout(function () {
-    if (window.VIGIA_JS_VERSION !== "11") document.getElementById("version-banner").hidden = false;
+    if (window.VIGIA_JS_VERSION !== "12") document.getElementById("version-banner").hidden = false;
   }, 3000);
 </script>
 </body>

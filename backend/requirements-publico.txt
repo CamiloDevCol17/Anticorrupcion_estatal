@@ -1,0 +1,8 @@
+# Lo único que necesita la versión de internet (render.yaml): sin OCR, IA ni captura de páginas arranca más rápido y gasta menos memoria.
+fastapi>=0.110.0
+uvicorn>=0.29.0
+uvloop>=0.19
+httptools>=0.6
+requests>=2.31.0
+python-multipart>=0.0.9
+fpdf2>=2.7

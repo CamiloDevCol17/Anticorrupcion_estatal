@@ -19,6 +19,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import quote
 
 BACKEND_DIR = Path(__file__).resolve().parent
 ROOT_DIR = BACKEND_DIR.parent
@@ -26,6 +27,9 @@ ROOT_DIR = BACKEND_DIR.parent
 # Versión del esquema normalizado. Si cambia, los contratos existentes se
 # re-normalizan automáticamente desde raw_json al arrancar.
 SCHEMA_VERSION = 5
+
+# Versión pública (la que se abre en internet): la base viene preparada y nadie puede cambiarla. Ver publico.py.
+SOLO_LECTURA = os.environ.get("VIGIA_PUBLICO") == "1"
 
 
 def resolve_db_path() -> Path:
@@ -39,6 +43,14 @@ def resolve_db_path() -> Path:
 
 
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
+    if SOLO_LECTURA:
+        # immutable: SQLite no revisa bloqueos ni cambios. El archivo nunca se modifica: cuando hay datos nuevos se reemplaza entero.
+        conn = sqlite3.connect(f"file:{quote(str(db_path or resolve_db_path()))}?mode=ro&immutable=1", uri=True, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA mmap_size=1073741824")
+        conn.create_function("vigia_norm", 1, _sin_tildes, deterministic=True)
+        return conn
     conn = sqlite3.connect(str(db_path or resolve_db_path()), timeout=60, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -76,6 +88,17 @@ def filtro_texto(campos: Iterable[str], texto: str) -> tuple[str, list[str]]:
         conds.append(f"({campo} LIKE ? ESCAPE '\\' AND vigia_norm({campo}) LIKE ? ESCAPE '\\')")
         params += [f"%{comodin}%", f"%{escapado}%"]
     return f"({' OR '.join(conds)})", params
+
+
+def filtro_fts(texto: str) -> str | None:
+    """«Alimentación escolar» → «"alimentacion"* AND "escolar"*» para los índices de búsqueda de la versión pública.
+
+    Las palabras que tienen todos los contratos («de», «para»…) no se buscan, y las de una o dos letras solo valen completas."""
+    palabras = [w for w in re.findall(r"[a-z0-9]+", _sin_tildes(texto)) if w not in _PALABRAS_VACIAS]
+    return " AND ".join(f'"{w}"*' if len(w) > 2 else f'"{w}"' for w in palabras[:12]) or None
+
+
+_PALABRAS_VACIAS = frozenset("a al con de del e el en la las lo los o para por que se sin su sus un una y".split())
 
 
 # ---------------------------------------------------------------------------
@@ -442,15 +465,18 @@ _UPSERT_SQL = f"""
 
 
 def upsert_records(
-    conn: sqlite3.Connection, records: Iterable[dict[str, Any]], keep_ingested_at: bool = False
+    conn: sqlite3.Connection, records: Iterable[dict[str, Any]], keep_ingested_at: bool = False,
+    crudo: Iterable[str] | None = None,
 ) -> int:
+    """Inserta o actualiza contratos. `crudo`: si se indica, del registro original solo se guardan esos campos."""
     now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
     rows = []
     for rec in records:
         row = normalize_record(rec)
         if not row["id_contrato"]:
             continue
-        row["raw_json"] = json.dumps(rec, ensure_ascii=False)
+        original = rec if crudo is None else {k: rec[k] for k in crudo if rec.get(k)}
+        row["raw_json"] = json.dumps(original, ensure_ascii=False)
         row["ingested_at"] = now
         rows.append(row)
     if rows:

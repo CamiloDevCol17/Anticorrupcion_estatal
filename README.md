@@ -6,6 +6,18 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 
 ---
 
+## 🌎 Dos formas de usar Vigía
+
+| | En internet | En tu computador |
+|---|---|---|
+| Para quién | Cualquier persona, desde el celular, sin instalar ni registrarse | Quien investiga a fondo |
+| Contratos | Los de los últimos 12 meses en todo el país, ya revisados | Los que tú descargues, de cualquier año |
+| Buscar, entender un contrato, ruta para actuar, cartas, vigilar, procesos abiertos | ✓ | ✓ |
+| Leer los documentos de cada contrato (también escaneados), IA, revisar muchos seguidos | — | ✓ |
+| Dónde queda lo tuyo | En tu navegador | En tu computador |
+
+Para instalarla en tu computador sigue con [Abrir Vigía](#-abrir-vigía-windows). Para publicar la de internet, mira [Publicar Vigía en internet](#-publicar-vigía-en-internet-render).
+
 ## 🚀 Abrir Vigía (Windows)
 
 1. Instala [Python](https://www.python.org/downloads/) 3.10 o más nuevo y marca «Add python.exe to PATH».
@@ -56,6 +68,37 @@ Los documentos y plazos son una guía, no asesoría jurídica. La personería, l
 
 ---
 
+## 🌐 Publicar Vigía en internet (Render)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/CamiloDevCol17/Anticorrupcion_estatal)
+
+1. **Prepara los datos.** En GitHub, pestaña **Actions** → **Datos públicos** → **Run workflow**. Tarda cerca de un cuarto de hora. También corre solo cada madrugada y cuando cambia el programa en `main`.
+2. **Publica la página.** Presiona el botón de arriba, entra a Render con tu cuenta de GitHub y presiona **Apply**. `render.yaml` ya trae toda la configuración.
+3. Abre la dirección que te da Render. Si todavía dice que está preparando los datos, espera un minuto: sigue sola.
+
+**Cómo funciona.** Descargar y analizar más de un millón de contratos no cabe en un servidor pequeño. Por eso lo hace GitHub (`backend/publicar.py`, `.github/workflows/datos.yml`) y deja el resultado en la publicación [`datos-publicos`](https://github.com/CamiloDevCol17/Anticorrupcion_estatal/releases/tag/datos-publicos). El servidor descarga esa base, comprueba que llegó completa y revisa cada media hora si hay una nueva. Si una descarga falla, sigue con la anterior.
+
+**Qué contratos se pueden abrir.** Los que tienen alertas importantes, los de 100 millones o más, todos los que no son de prestación de servicios y los demás contratos de esas mismas empresas y personas. Los totales de cada entidad, municipio y departamento sí cuentan todos los contratos revisados.
+
+**Privacidad.**
+- Antes de publicar se quitan las cédulas, las direcciones de personas y los datos bancarios, y una revisión final detiene la publicación si queda alguna cédula conocida.
+- El servidor no guarda nada de quien lo usa. Los radicados, lo que se vigila y los datos para firmar quedan en el navegador, que los envía solo para responder o escribir una carta.
+- Solo se atienden las consultas de una lista (`PERMITIDAS` en `backend/publico.py`). La base se abre en modo de solo lectura.
+
+**Cuánto aguanta y cuánto cuesta.** El plan gratis de Render se duerme tras 15 minutos sin visitas (la siguiente espera cerca de un minuto) e incluye 5 GB de tráfico al mes. Si va a entrar mucha gente, cambia `plan: free` por `plan: 0.5c-512mb` en `render.yaml` (7 dólares al mes): no se duerme.
+
+**Opcional, para el plan gratis.** Al despertar, el servidor muestra los datos del día en que se publicó y a los pocos minutos los cambia por los más nuevos. Para que despierte siempre con los de hoy, copia el *Deploy Hook* de Render (**Settings** del servicio) y guárdalo en GitHub en **Settings → Secrets and variables → Actions** con el nombre `RENDER_DEPLOY_HOOK`.
+
+Para probar la versión pública en tu computador (PowerShell), cuando ya haya datos publicados:
+
+```powershell
+cd backend
+$env:SECOP_DB_PATH = "../datos/publica.db"
+$env:VIGIA_PUBLICO = "1"
+python publicar.py --bajar
+python -m uvicorn api:app --port 8012
+```
+
 ## 📂 Estructura del proyecto
 
 ```
@@ -99,15 +142,20 @@ Los documentos y plazos son una guía, no asesoría jurídica. La personería, l
 │   ├── revision_ia.py             # Análisis con IA de Claude y comprobación de cada cita
 │   ├── capturas.py                # Pantallazo de cada cita en el documento original
 │   ├── lote.py                    # Revisión de muchos contratos seguidos
+│   │   — Versión de internet
+│   ├── publicar.py                # Lo que hace GitHub cada día: descarga el país, analiza, quita datos personales y publica
+│   ├── publico.py                 # Servidor abierto a cualquiera: lista de consultas, límites, memoria y datos nuevos
 │   │   — Otros
 │   ├── mantenimiento.py           # Diagnóstico y copia de respaldo
 │   ├── config_local.py            # Claves y ajustes guardados en .env
 │   ├── demo_data.py               # Contratos sintéticos con anomalías plantadas (pruebas / demo)
-│   └── requirements.txt           # Dependencias Python
+│   ├── requirements.txt           # Dependencias Python
+│   └── requirements-publico.txt   # Las pocas que necesita la versión de internet
 ├── frontend/                      # La página, sin librerías externas ni compilación
 │   ├── index.html                 # Estructura y secciones
 │   ├── apps.js                    # Conexión, filtros, casos, revisión de documentos y arranque
 │   ├── contrato.js                # Lo que se ve al abrir un contrato, incluida la ruta para actuar
+│   ├── publico.js                 # Versión de internet: guarda lo tuyo en el navegador y compartir enlaces
 │   ├── vistas.js                  # Inicio, lista de contratos, abiertos, vigilancia, fichas, gráficas y estado
 │   └── styles.css                 # Estilos
 └── tests/                         # Pruebas automáticas (pytest)
@@ -367,6 +415,8 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_REGISTROS_DIAS` | Días que dura la copia local de los registros de sanciones antes de volver a descargarla | `7` |
 | `VIGIA_CORS_ORIGENES` | Sitios web que pueden consultar esta API, separados por coma. En tu computador, por defecto, ninguno: otra página abierta en el navegador no puede leer tus casos. En un servidor que define `PORT` (Render), por defecto, todos | — |
 | `VIGIA_HOSTS_LOCALES` | Direcciones adicionales que se tratan como tu propio computador, separadas por coma | — |
+| `VIGIA_PUBLICO` | `1` abre la versión de internet: solo lectura, sin guardar nada de quien la usa | — |
+| `VIGIA_DATOS_URL` | Dirección del `version.json` con los datos de la versión de internet | la publicación `datos-publicos` de este repositorio |
 | `VIGIA_EXPEDIENTE_HORAS` | Horas que se reutiliza el expediente en vivo de un contrato antes de volver a consultarlo | `12` |
 
 ### Pruebas
@@ -375,6 +425,8 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 pip install -r backend/requirements.txt -r requirements-dev.txt
 python -m pytest tests -q
 ```
+
+`tests/test_publico.py` comprueba que en los datos publicados no quede información personal y que nadie pueda ver lo de otra persona ni cambiar la base.
 
 ## 🛠️ Instalación y uso desde la consola
 

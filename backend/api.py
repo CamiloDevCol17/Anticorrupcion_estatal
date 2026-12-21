@@ -25,6 +25,7 @@ Documentación interactiva: http://127.0.0.1:8001/docs
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import os
@@ -73,13 +74,14 @@ import registros  # noqa: E402
 import reports  # noqa: E402
 import revision  # noqa: E402
 import ocr  # noqa: E402
+import publico  # noqa: E402
 import revision_gratis  # noqa: E402
 import revision_ia  # noqa: E402
 import ruta  # noqa: E402
 import secop_docs  # noqa: E402
 import seguimiento  # noqa: E402
 import vigilados  # noqa: E402
-from irregularity_engine import RULES, SIN_ERRORES_DE_VALOR, VALOR_ORDEN, VALOR_SEGURO, IrregularityEngine  # noqa: E402
+from irregularity_engine import RULES, SIN_ERRORES_DE_VALOR, VALOR_SEGURO, IrregularityEngine  # noqa: E402
 from legal import LEGAL, SENCILLO  # noqa: E402
 
 log = logging.getLogger("vigia.api")
@@ -93,6 +95,9 @@ INITIAL_DAYS = int(os.environ.get("VIGIA_INITIAL_DAYS", "30"))
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if publico.ACTIVO:  # la base viene lista y no se puede escribir
+        yield
+        return
     with get_db() as conn:
         db.init_schema(conn)
         revision.init_tables(conn)
@@ -107,17 +112,18 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="SECOP Vigía API", version="0.4.0", lifespan=lifespan)
+_SIN_DOCS = {"docs_url": None, "redoc_url": None, "openapi_url": None} if publico.ACTIVO else {}
+app = FastAPI(title="SECOP Vigía API", version="0.4.0", lifespan=lifespan, **_SIN_DOCS)
 
 # En tu computador solo pueden usar la API las páginas abiertas desde el mismo computador: así un sitio cualquiera que
 # visites no puede leer tus notas ni cambiar nada. En un servidor en la nube (Render define PORT) el frontend puede estar en
 # otro dominio, así que se permite cualquiera, salvo que se indiquen con VIGIA_CORS_ORIGENES.
 _LOCAL = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
 _ORIGENES = [o.strip().rstrip("/") for o in os.environ.get("VIGIA_CORS_ORIGENES", "*" if os.environ.get("PORT") else "").split(",") if o.strip()]
-app.add_middleware(CORSMiddleware, allow_origins=_ORIGENES, allow_origin_regex=_LOCAL, allow_methods=["*"], allow_headers=["*"])
+if not publico.ACTIVO:  # en internet solo la usa su propia página, y de los permisos se encarga publico.Puerta
+    app.add_middleware(CORSMiddleware, allow_origins=_ORIGENES, allow_origin_regex=_LOCAL, allow_methods=["*"], allow_headers=["*"])
 
 
-@app.middleware("http")
 async def solo_origenes_propios(request: Request, call_next: Callable) -> Response:
     """Rechaza cambios pedidos desde otra página web (el navegador los envía aunque CORS impida leer la respuesta)."""
     origen = (request.headers.get("origin") or "").rstrip("/")
@@ -128,12 +134,21 @@ async def solo_origenes_propios(request: Request, call_next: Callable) -> Respon
     return await call_next(request)
 
 
+if not publico.ACTIVO:
+    app.middleware("http")(solo_origenes_propios)
+
+
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
     conn = db.connect(DB_PATH)
+    visita = publico.visitante.get()  # versión pública: el seguimiento que envió el navegador de quien pregunta
     try:
+        if visita:
+            visita.cargar(conn)
         yield conn
         conn.commit()
+        if visita:
+            visita.leer(conn)
     finally:
         conn.close()
 
@@ -359,9 +374,14 @@ def _build_where_clause(
     params: list[Any] = []
     if q:
         q = q.strip()
-        texto_sql, texto_params = db.filtro_texto(["c.nombre_entidad", "c.proveedor_adjudicado", "c.objeto_del_contrato"], q)
-        where.append(f"({texto_sql} OR c.documento_proveedor = ? OR c.nit_entidad = ? OR c.id_contrato = ? OR c.proveedor_key = ?)")
-        params.extend([*texto_params, q, q, q, q])
+        if publico.ACTIVO:
+            texto_sql, texto_params = publico.busqueda(q)
+            where.append(texto_sql)
+            params.extend(texto_params)
+        else:
+            texto_sql, texto_params = db.filtro_texto(["c.nombre_entidad", "c.proveedor_adjudicado", "c.objeto_del_contrato"], q)
+            where.append(f"({texto_sql} OR c.documento_proveedor = ? OR c.nit_entidad = ? OR c.id_contrato = ? OR c.proveedor_key = ?)")
+            params.extend([*texto_params, q, q, q, q])
     if departamento:
         where.append("c.departamento = ?")
         params.append(departamento)
@@ -412,12 +432,12 @@ def stats_summary(f: Filters = Depends()) -> dict[str, Any]:
         row = conn.execute(
             f"""
             SELECT COUNT(*) AS total_contratos,
-                   COALESCE(SUM({VALOR_SEGURO}), 0) AS valor_total,
+                   COALESCE(SUM({reports.VALOR}), 0) AS valor_total,
                    COUNT(DISTINCT c.nombre_entidad) AS num_entidades,
                    COUNT(DISTINCT c.proveedor_adjudicado) AS num_proveedores,
                    MIN(c.fecha_de_firma) AS fecha_min,
                    MAX(c.fecha_de_firma) AS fecha_max
-            FROM contratos c {where_sql}
+            FROM {reports.SOLOS} {where_sql}
             """,
             params,
         ).fetchone()
@@ -429,8 +449,8 @@ def _top(field: str, f: Filters, limit: int) -> list[dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
             f"""
-            SELECT c.{field} AS nombre, COUNT(*) AS num_contratos, COALESCE(SUM({VALOR_SEGURO}), 0) AS valor_total
-            FROM contratos c {where_sql}
+            SELECT c.{field} AS nombre, COUNT(*) AS num_contratos, COALESCE(SUM({reports.VALOR}), 0) AS valor_total
+            FROM {reports.SOLOS} {where_sql}
             GROUP BY c.{field} ORDER BY num_contratos DESC LIMIT ?
             """,
             (*params, limit),
@@ -454,7 +474,7 @@ def stats_modalidades(f: Filters = Depends()) -> list[dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute(
             f"""SELECT COALESCE(c.modalidad_de_contratacion, 'Sin dato') AS modalidad, COUNT(*) AS num_contratos
-                FROM contratos c {where_sql} GROUP BY modalidad ORDER BY num_contratos DESC""",
+                FROM {reports.SOLOS} {where_sql} GROUP BY modalidad ORDER BY num_contratos DESC""",
             params,
         ).fetchall()
         return [dict(r) for r in rows]
@@ -467,8 +487,8 @@ def stats_timeline(f: Filters = Depends(), group_by: str = Query("day", pattern=
     with get_db() as conn:
         rows = conn.execute(
             f"""SELECT strftime('{fmt}', substr(c.fecha_de_firma,1,10)) AS periodo, COUNT(*) AS num_contratos,
-                       COALESCE(SUM({VALOR_SEGURO}), 0) AS valor_total
-                FROM contratos c {where_sql} GROUP BY periodo ORDER BY periodo ASC""",
+                       COALESCE(SUM({reports.VALOR}), 0) AS valor_total
+                FROM {reports.SOLOS} {where_sql} GROUP BY periodo ORDER BY periodo ASC""",
             params,
         ).fetchall()
         return [dict(r) for r in rows]
@@ -498,11 +518,14 @@ def list_contratos(
         extra_params.append(f"%,{regla},%")
     where_sql, params = f.where(extra)
     params = extra_params + params
+    if publico.ACTIVO:
+        with get_db() as conn:
+            return publico.listar(conn, where_sql.replace("rs.", "c."), params, orden, page, page_size)
     order_sql = {
         "fecha": "c.fecha_de_firma DESC",
-        "riesgo": f"COALESCE(rs.total_score,0) DESC, {VALOR_ORDEN} DESC",
+        "riesgo": f"COALESCE(rs.total_score,0) DESC, {reports.POR_VALOR} DESC",
         "prioridad": "COALESCE(rs.priority,0) DESC",
-        "valor": f"{VALOR_ORDEN} DESC",
+        "valor": f"{reports.POR_VALOR} DESC",
     }[orden]
 
     with get_db() as conn:
@@ -717,6 +740,9 @@ def stats_irregularidades(f: Filters = Depends()) -> dict[str, Any]:
     where_sql, params = f.where()
     if not where_sql:
         return irregularity_engine.get_summary()
+    if publico.ACTIVO:
+        with get_db() as conn:
+            return publico.irregularidades(conn, where_sql, params)
     with get_db() as conn:
         row = conn.execute(
             f"SELECT COUNT(a.id), COUNT(DISTINCT a.id_contrato) FROM alertas a JOIN contratos c ON a.id_contrato = c.id_contrato {where_sql}",
@@ -860,7 +886,10 @@ def list_casos(
     where_sql, params = f.where()
     with get_db() as conn:
         seg = seguimiento.todos(conn)
-        if estado in ("activos", "todos", "nuevo"):
+        q, departamento, municipio, modalidad, desde, hasta = f.args
+        if publico.ACTIVO and estado in ("activos", "todos", "nuevo") and not (q or modalidad or desde or hasta):
+            cases = casos.publicos(conn, departamento, municipio, limit + len(seg), solidez_min)
+        elif estado in ("activos", "todos", "nuevo"):
             cases = casos.list_cases(conn, where_sql, params, 5000 if estado != "todos" else limit, solidez_min)
         else:
             def incluye(s: dict[str, Any]) -> bool:
@@ -1526,18 +1555,36 @@ def marcar_novedades(vigilado: int | None = None) -> dict[str, Any]:
         return {"marcadas": vigilados.marcar_vistas(conn, vigilado), "sin_ver": vigilados.sin_ver(conn)}
 
 
+class VigilanciaIn(BaseModel):
+    vigilados: list[dict[str, Any]] = []
+
+
+@app.post("/api/vigilancia")
+def novedades_de_mi_lista(req: VigilanciaIn) -> dict[str, Any]:
+    """Versión pública: qué hay de nuevo en la lista que guarda el navegador de quien pregunta."""
+    if not publico.ACTIVO:
+        raise HTTPException(status_code=404, detail="Solo existe en la versión de internet.")
+    with get_db() as conn:
+        return publico.vigilancia(conn, req.vigilados)
+
+
 # ---------------------------------------------------------------------------
 # Fichas de entidad, contratista, municipio o departamento
 # ---------------------------------------------------------------------------
 
 def _ficha(tipo: str, clave: str) -> dict[str, Any]:
     with get_db() as conn:
+        if publico.ACTIVO and tipo != "proveedor":  # calculada con todos los contratos del lugar o la entidad, no solo con los publicados
+            lista = publico.guardada(conn, publico.canonica(f"/api/ficha/{tipo}", {"clave": clave}))
+            if lista:
+                return json.loads(gzip.decompress(lista))
+            raise HTTPException(status_code=404, detail="Vigía no tiene contratos de eso.")
         try:
             f = fichas.ficha(conn, tipo, clave)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not f:
-        raise HTTPException(status_code=404, detail="No hay contratos de eso en tu base.")
+        raise HTTPException(status_code=404, detail="Vigía no tiene contratos de eso.")
     return f
 
 
@@ -1668,3 +1715,10 @@ if FRONTEND_DIR.exists():
         if FRONTEND_DIR.resolve() in file_path.parents and file_path.is_file():
             return FileResponse(file_path, headers=NO_CACHE)
         return FileResponse(FRONTEND_DIR / "index.html", headers=NO_CACHE)
+
+
+# ---------------------------------------------------------------------------
+# Versión pública (VIGIA_PUBLICO=1): todo pasa primero por la puerta de publico.py
+# ---------------------------------------------------------------------------
+if publico.ACTIVO:
+    app = publico.Puerta(app, DB_PATH, FRONTEND_DIR)  # type: ignore[assignment]

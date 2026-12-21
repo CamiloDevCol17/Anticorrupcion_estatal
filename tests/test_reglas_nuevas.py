@@ -15,11 +15,11 @@ from irregularity_engine import RULES, SIN_ERRORES_DE_VALOR, VALOR_SEGURO, Irreg
 from legal import LEGAL, SENCILLO  # noqa: E402
 
 LUNES = date(2025, 3, 3)
-RNG = random.Random(3)
 
 
 def contrato(cid, **over):
-    r = demo_data._record(RNG.randrange(10**6), RNG, LUNES, 1)
+    azar = random.Random(f"{cid}-7")  # lo que no se indica sale siempre igual, sin importar qué otras pruebas corrieron antes
+    r = demo_data._record(azar.randrange(10**6), azar, LUNES, 1)
     r.update(id_contrato=cid, nombre_entidad="ALCALDÍA DE PRUEBA", nit_entidad="800111222", departamento="Boyacá", ciudad="Tunja",
              domicilio_representante_legal="Calle 5 # 3-20", valor_del_contrato="20000000", valor_pagado="0")
     r.update(over)
@@ -73,6 +73,28 @@ def test_r24_adicion_frente_al_tope_legal(tmp_path):
     assert "R24_ADICION_CERCA_TOPE" in a["CERCA"] and "R24_ADICION_SUPERA_TOPE" not in a["CERCA"]
     assert not {"R24_ADICION_CERCA_TOPE", "R24_ADICION_SUPERA_TOPE"} & set(a.get("BIEN", {}))
     assert not {"R24_ADICION_CERCA_TOPE", "R24_ADICION_SUPERA_TOPE"} & set(a.get("INTERV", {}))  # el tope no aplica a interventorías
+
+
+def test_r24_no_acusa_a_la_entidad_que_vende(tmp_path):
+    """En una venta la entidad recibe la plata: que el precio final sea mayor es bueno para ella."""
+    firma = dia(date(date.today().year, 1, 15) if date.today().month > 1 else date.today())
+    comun = dict(tipodocproveedor="NIT", valor_del_contrato="210000000", fecha_de_firma=firma)
+    _, a = analizar(tmp_path, [
+        contrato("VENTA", proceso_de_compra="P1", tipo_de_contrato="Venta muebles", modalidad_de_contratacion="Selección abreviada", **comun),
+        contrato("SUBASTA", proceso_de_compra="P2", tipo_de_contrato="Otro", modalidad_de_contratacion="Enajenación de bienes con subasta", **comun),
+    ], [dict(proceso_de_compra=f"P{i}", valor_adjudicado=1e8, cuantia=1e8) for i in (1, 2)])
+    assert not [r for alertas in a.values() for r in alertas if r.startswith("R24")]
+
+
+def test_r1_no_llama_pequenos_a_los_contratos_gigantes(tmp_path):
+    comun = dict(modalidad_de_contratacion="Contratación directa", justificacion_modalidad_de="Servicios profesionales", tipodocproveedor="NIT")
+    grandes = [contrato(f"G{i}", documento_proveedor="900484868", codigo_proveedor="1", valor_del_contrato="25000000000",
+                        fecha_de_firma=dia(LUNES + timedelta(days=i)), **comun) for i in range(5)]
+    chicos = [contrato(f"C{i}", documento_proveedor="900111222", codigo_proveedor="2", valor_del_contrato="60000000",
+                       fecha_de_firma=dia(LUNES + timedelta(days=i)), **comun) for i in range(5)]
+    _, a = analizar(tmp_path, grandes + chicos)
+    assert not [c for c in a if c.startswith("G") and "R1_FRACCIONAMIENTO" in a[c]]
+    assert all("R1_FRACCIONAMIENTO" in a[f"C{i}"] for i in range(5))
 
 
 def test_r25_supervisor_que_tambien_es_contratista(tmp_path):

@@ -53,17 +53,25 @@ def comparar(conn: sqlite3.Connection, id_contrato: str, limite: int = 25) -> di
         salida["mensaje"] = "El objeto del contrato es muy corto o genérico: no alcanza para buscar otros parecidos."
         return salida
 
+    if db.SOLO_LECTURA and base["tipo_de_contrato"] == "Prestación de servicios":
+        salida["mensaje"] = ("En la página de internet solo está una parte de los contratos de prestación de servicios, y comparar con una parte "
+                             "podría engañar. Esta comparación sí funciona en la versión de Vigía para tu computador.")
+        return salida
+
     # LIKE no distingue mayúsculas pero sí tildes: las vocales (y la n, por la ñ) se cambian por «_».
     patrones = ["%" + "".join("_" if c in "aeioun" else c for c in w) + "%" for w in propias]
     suma = " + ".join("(objeto_del_contrato LIKE ?)" for _ in patrones)
+    # En la versión pública un índice de palabras encuentra los candidatos sin leer todos los contratos.
+    indice = "rowid IN (SELECT rowid FROM busca_contratos WHERE busca_contratos MATCH ?) AND" if db.SOLO_LECTURA else ""
+    por_indice = [" OR ".join(f'"{db.strip_accents(w)}"' for w in propias)] if indice else []
     filas = conn.execute(
         f"""SELECT id_contrato, nombre_entidad, proveedor_adjudicado, departamento, municipio, valor_del_contrato,
                    substr(fecha_de_firma,1,10) fecha, fecha_inicio, fecha_fin, objeto_del_contrato, urlproceso,
                    ({suma}) AS coincide
             FROM contratos
-            WHERE tipo_de_contrato IS ? AND valor_del_contrato > 0 AND id_contrato != ? AND coincide >= ?
+            WHERE {indice} tipo_de_contrato IS ? AND valor_del_contrato > 0 AND id_contrato != ? AND coincide >= ?
             ORDER BY coincide DESC LIMIT ?""",
-        (*patrones, base["tipo_de_contrato"], id_contrato, max(2, len(propias) // 2) if len(propias) > 2 else 1, CANDIDATOS),
+        (*patrones, *por_indice, base["tipo_de_contrato"], id_contrato, max(2, len(propias) // 2) if len(propias) > 2 else 1, CANDIDATOS),
     ).fetchall()
 
     # Cada palabra pesa según su posición: «vigilancia» (primera) dice más que «dependencias» (séptima).
@@ -101,7 +109,7 @@ def comparar(conn: sqlite3.Connection, id_contrato: str, limite: int = 25) -> di
     salida.update(similares=similares, total_similares=len(puntuados), valor_mensual=mensual,
                   meses=round(mes_base, 1) if mes_base else None)
     if len(similares) < 5:
-        salida["mensaje"] = "Hay menos de 5 contratos parecidos en tu base: no alcanza para comparar precios. Descarga más departamentos para ampliarla."
+        salida["mensaje"] = "Vigía tiene menos de 5 contratos parecidos: no alcanza para comparar precios."
         return salida
 
     # Con plazo comparable se compara el valor por mes; si no, el valor total.
@@ -117,11 +125,11 @@ def comparar(conn: sqlite3.Connection, id_contrato: str, limite: int = 25) -> di
         base_comparacion="mensual" if por_mes else "total", mediana=mediana, minimo=referencia[0], maximo=referencia[-1],
         veces_mediana=round(veces, 2) if veces else None, percentil=round(100 * menores / len(referencia)),
         lectura=(
-            f"Este contrato cuesta {_money(propio)} {unidad}. La mitad de los {len(referencia)} contratos más parecidos de tu base "
+            f"Este contrato cuesta {_money(propio)} {unidad}. La mitad de los {len(referencia)} contratos más parecidos que tiene Vigía "
             f"cuesta menos de {_money(mediana)} {unidad}: este vale {veces:.1f} veces eso.".replace(".0 veces", " veces")
             if veces and veces >= 1.05 else
             f"Este contrato cuesta {_money(propio)} {unidad}, por debajo o cerca del valor central ({_money(mediana)}) de los "
-            f"{len(referencia)} contratos más parecidos de tu base."),
+            f"{len(referencia)} contratos más parecidos que tiene Vigía."),
         aviso="Es una comparación por el texto del objeto. Antes de hablar de sobrecosto revisa cantidades, calidad, plazo y lugar.",
     )
     return salida

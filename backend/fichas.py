@@ -122,7 +122,7 @@ def _llama_la_atencion(f: dict[str, Any], general: dict[str, float]) -> list[str
         if una["valor"] / t["valor"] >= 0.8:
             out.append(f"El {100 * una['valor'] / t['valor']:.0f} % de lo que ha contratado viene de una sola entidad: {una['nombre']}.")
     if t["contratos"] >= 20 and general["directa"] and t["directa_valor"] >= 60 and t["directa_valor"] >= general["directa"] + 15:
-        out.append(f"El {t['directa_valor']:.0f} % del valor se contrató de forma directa, sin convocatoria (en toda tu base es el {general['directa']:.0f} %).")
+        out.append(f"El {t['directa_valor']:.0f} % del valor se contrató de forma directa, sin convocatoria (en todos los contratos que revisó Vigía es el {general['directa']:.0f} %).")
     c = f["competencia"]
     if c and c["procesos"] >= 8 and c["porcentaje"] >= 60:
         out.append(f"En {c['un_oferente']} de {c['procesos']} procesos con convocatoria hubo un solo oferente ({c['porcentaje']:.0f} %).")
@@ -138,7 +138,18 @@ def _llama_la_atencion(f: dict[str, Any], general: dict[str, float]) -> list[str
     return out
 
 
-def ficha(conn: sqlite3.Connection, tipo: str, clave: str) -> dict[str, Any] | None:
+def directa_general(conn: sqlite3.Connection) -> float:
+    """Qué porcentaje del valor se contrató sin convocatoria en toda la base."""
+    if db.SOLO_LECTURA:
+        return float(conn.execute("SELECT valor FROM datos_publicos WHERE clave = 'directa_general'").fetchone()[0])
+    _preparar(conn)
+    g = conn.execute(f"SELECT SUM(c.valor_del_contrato) v, SUM(CASE WHEN {_DIRECTA} THEN c.valor_del_contrato END) d FROM contratos c "
+                     "WHERE c.id_contrato NOT IN (SELECT id FROM temp._errores)").fetchone()
+    return _pct(g["d"], g["v"])
+
+
+def ficha(conn: sqlite3.Connection, tipo: str, clave: str, general: float | None = None) -> dict[str, Any] | None:
+    """`general`: el promedio de toda la base, si ya se calculó."""
     if tipo not in TIPOS:
         raise ValueError(f"Tipo no válido. Opciones: {', '.join(TIPOS)}")
     cond, params = vigilados._condicion({"tipo": tipo, "clave": clave})
@@ -201,12 +212,10 @@ def ficha(conn: sqlite3.Connection, tipo: str, clave: str) -> dict[str, Any] | N
         f["abiertos"] = 0
     f["red"] = _red(conn, tipo, clave, nombre, f["entidades"] if tipo == "proveedor" else f["proveedores"], f["conectadas"]) \
         if tipo in ("entidad", "proveedor") else None
-    g = conn.execute(f"SELECT SUM(c.valor_del_contrato) v, SUM(CASE WHEN {_DIRECTA} THEN c.valor_del_contrato END) d FROM contratos c "
-                     "WHERE c.id_contrato NOT IN (SELECT id FROM temp._errores)").fetchone()
-    f["llama_la_atencion"] = _llama_la_atencion(f, {"directa": _pct(g["d"], g["v"])})
+    f["llama_la_atencion"] = _llama_la_atencion(f, {"directa": directa_general(conn) if general is None else general})
     vig = conn.execute("SELECT id FROM vigilados WHERE tipo = ? AND clave = ?", (tipo, clave)).fetchone() if "vigilados" in tablas else None
     f["vigilado_id"] = vig[0] if vig else None
-    f["aviso"] = ("Datos de SECOP II que hay en tu base: no incluye lo que no hayas descargado. Son indicios para revisar, "
+    f["aviso"] = ("Datos de SECOP II que tiene Vigía: puede que falten contratos. Son indicios para revisar, "
                   "no acusaciones; pueden deberse a errores de registro.")
     return f
 
@@ -216,6 +225,8 @@ def buscar(conn: sqlite3.Connection, texto: str, limite: int = 8) -> list[dict[s
     texto = " ".join(texto.split())
     if len(texto) < 3:
         return []
+    if db.SOLO_LECTURA:
+        return _buscar_publico(conn, texto, limite)
     out: list[dict[str, Any]] = []
     cond, params = db.filtro_texto(["nombre_entidad"], texto)
     out += [{"tipo": "entidad", "clave": r["n"], "nombre": r["n"], "lugar": r["m"], "contratos": r["c"]} for r in conn.execute(
@@ -229,6 +240,23 @@ def buscar(conn: sqlite3.Connection, texto: str, limite: int = 8) -> list[dict[s
         f"""SELECT proveedor_key k, MAX(proveedor_adjudicado) n, COUNT(*) c FROM contratos
             WHERE ({cond} OR documento_proveedor = ?) AND proveedor_key IS NOT NULL GROUP BY 1 ORDER BY c DESC LIMIT ?""", (*params, texto, limite))]
     return out
+
+
+def _buscar_publico(conn: sqlite3.Connection, texto: str, limite: int) -> list[dict[str, Any]]:
+    """Lo mismo con el índice de nombres de la versión pública, que responde de inmediato con todo el país."""
+    if texto.replace(".", "").replace("-", "").isdigit():
+        n = texto.replace(".", "").replace("-", "")[:10]
+        nits = [x for x in (n, n[:9]) if len(x) >= 6]
+        marcas = ",".join("?" * len(nits)) or "NULL"
+        claves = [r[0] for r in conn.execute(f"SELECT DISTINCT nombre_entidad FROM contratos WHERE nit_entidad IN ({marcas})", nits)]
+        claves += [r[0] for r in conn.execute(f"SELECT DISTINCT proveedor_key FROM contratos WHERE documento_proveedor IN ({marcas})", nits)]
+        filas = [r for k in claves[:limite] for r in conn.execute("SELECT b.* FROM nombres b WHERE b.clave = ?", (k,))]
+    else:
+        fts = db.filtro_fts(texto)
+        filas = [r for tipo, n in (("entidad", limite), ("municipio", 4), ("departamento", 2), ("proveedor", limite)) for r in conn.execute(
+            "SELECT b.* FROM busca_nombres f JOIN nombres b ON b.id = f.rowid WHERE busca_nombres MATCH ? AND b.tipo = ? ORDER BY b.contratos DESC LIMIT ?",
+            (fts, tipo, n))] if fts else []
+    return [{"tipo": r["tipo"], "clave": r["clave"], "nombre": r["nombre"], "lugar": r["lugar"], "contratos": r["contratos"]} for r in filas]
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +321,7 @@ def pdf(f: dict[str, Any]) -> bytes:
             d.p(" ".join(((c["objeto"] or "")[:260]).split()), 9, alto=4.5, despues=0.5)
             d.p(f"Hallazgo: {c['hallazgo']}", 9, "I", alto=4.5, despues=3)
     d.titulo("Fuentes y alcance")
-    d.p("Datos abiertos de SECOP II (Colombia Compra Eficiente, datos.gov.co) procesados con Vigía. Solo incluye los contratos descargados en la base de "
-        "quien generó el informe. Los hallazgos son patrones estadísticos o posibles inconsistencias que deben verificarse en el expediente: "
+    d.p("Datos abiertos de SECOP II (Colombia Compra Eficiente, datos.gov.co) procesados con Vigía. Incluye los contratos firmados en las "
+        "fechas que se indican arriba. Los hallazgos son patrones estadísticos o posibles inconsistencias que deben verificarse en el expediente: "
         "no son acusaciones contra ninguna persona ni entidad, y pueden deberse a errores de registro.", 9, alto=4.5)
     return d.salida()

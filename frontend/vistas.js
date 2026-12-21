@@ -137,7 +137,7 @@ function describirFiltros() {
   const nivel = { "critico,alto": "con alerta alta o crítica", critico: "con alerta crítica", medio: "con alerta media", bajo: "con alerta baja", sin_alertas: "sin alertas" }[f.nivel];
   const partes = [nivel, f.municipio || f.departamento ? `en ${f.municipio || f.departamento}` : "", f.q ? `que mencionan «${f.q}»` : "", f.regla ? `con la señal «${tituloRegla(f.regla)}»` : "",
     f.modalidad ? `por ${f.modalidad.toLowerCase()}` : "", f.fechaInicio ? `desde el ${fmtDate(f.fechaInicio)}` : "", f.fechaFin ? `hasta el ${fmtDate(f.fechaFin)}` : ""].filter(Boolean);
-  return partes.length ? " " + partes.join(", ") : " en tu base";
+  return partes.length ? " " + partes.join(", ") : Publico.activo() ? " para abrir" : " en Vigía";
 }
 
 function marcarSegmento() {
@@ -190,7 +190,7 @@ function buscadorHtml(q, d, modo) {
         `${r.lugar ? `${escapeHtml(r.lugar)} · ` : ""}${fmtNum(r.contratos)} contrato${r.contratos === 1 ? "" : "s"}`))
       .join("");
   });
-  if (!html) html = `<p class="opcion__grupo">Nada con ese nombre en tu base</p>`;
+  if (!html) html = `<p class="opcion__grupo">Vigía no tiene nada con ese nombre</p>`;
   html += `<p class="opcion__grupo">${modo === "abrir" ? "O busca la palabra" : "O sigue un tema"}</p>`;
   html += modo === "abrir"
     ? op(`data-op="texto" data-clave="${escapeHtml(q)}"`, `Contratos que mencionan «${escapeHtml(q)}»`)
@@ -296,7 +296,9 @@ async function loadInicio() {
   if (resumen.status === "fulfilled") {
     const s = resumen.value;
     marcarBaseVacia(!s.total_contratos);
-    poner("in-base", s.total_contratos ? `En tu base hay ${fmtNum(s.total_contratos)} contratos de ${fmtNum(s.num_entidades)} entidades, por ${fmtCOPShort(s.valor_total)}.` : "");
+    const p = Publico.datos();
+    if (p) poner("in-base", `Vigía revisó ${fmtNum(s.total_contratos)} contratos de ${fmtNum(s.num_entidades)} entidades, por ${fmtCOPShort(s.valor_total)}, firmados entre el ${fmtDate(p.desde)} y el ${fmtDate(p.hasta)}. Se renueva cada día.`);
+    else poner("in-base", s.total_contratos ? `Vigía tiene ${fmtNum(s.total_contratos)} contratos de ${fmtNum(s.num_entidades)} entidades, por ${fmtCOPShort(s.valor_total)}.` : "");
   }
   if (irr.status === "fulfilled") {
     const lv = irr.value.by_risk_level || {};
@@ -344,7 +346,7 @@ function montarLugar() {
 // ---------------------------------------------------------------------
 
 function diasRestantes(p) {
-  if (p.borrador) return `Borrador: recibe observaciones hasta el ${fechaCorta(p.limite_accion)}`;
+  if (p.borrador) return p.limite_accion ? `Borrador: recibe observaciones hasta el ${fechaCorta(p.limite_accion)}` : "Borrador: todavía recibe observaciones";
   const d = p.dias_restantes;
   if (d == null) return "Sin fecha de cierre";
   return d <= 0 ? "Cierra hoy" : d === 1 ? "Cierra mañana" : `Cierra en ${d} días`;
