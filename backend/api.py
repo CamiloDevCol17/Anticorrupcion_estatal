@@ -15,6 +15,7 @@ Variables de entorno:
     VIGIA_AUTO_SYNC_HOURS  Cada cuántas horas descargar y analizar contratos
                            nuevos automáticamente (por defecto 6; 0 = apagado)
     VIGIA_INITIAL_DAYS     Días a descargar si la base está vacía (por defecto 30)
+    VIGIA_CORS_ORIGENES    Orígenes web extra que pueden usar la API (separados por coma; * = cualquiera)
     VIGIA_RULES_CONFIG     JSON para activar/desactivar o recalibrar reglas
     ANTHROPIC_API_KEY      (Opcional) activa el análisis profundo de documentos con IA
     VIGIA_IA_MODELO        Modelo de IA (por defecto claude-opus-5-5)
@@ -53,24 +54,32 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from pydantic import BaseModel  # noqa: E402
 
+import abiertos  # noqa: E402
+import al_dia  # noqa: E402
 import capturas  # noqa: E402
 import casos  # noqa: E402
+import comparador  # noqa: E402
 import db  # noqa: E402
 import denuncia  # noqa: E402
 import docgen  # noqa: E402
+import escalamiento  # noqa: E402
 import expediente  # noqa: E402
+import fichas  # noqa: E402
 import importer  # noqa: E402
 import ingest_procesos  # noqa: E402
 import lote as lote_mod  # noqa: E402
+import mantenimiento  # noqa: E402
 import registros  # noqa: E402
 import reports  # noqa: E402
 import revision  # noqa: E402
 import ocr  # noqa: E402
 import revision_gratis  # noqa: E402
 import revision_ia  # noqa: E402
+import ruta  # noqa: E402
 import secop_docs  # noqa: E402
 import seguimiento  # noqa: E402
-from irregularity_engine import RULES, IrregularityEngine  # noqa: E402
+import vigilados  # noqa: E402
+from irregularity_engine import RULES, SIN_ERRORES_DE_VALOR, IrregularityEngine  # noqa: E402
 from legal import LEGAL  # noqa: E402
 
 log = logging.getLogger("vigia.api")
@@ -90,16 +99,33 @@ async def lifespan(_app: FastAPI):
         seguimiento.init_tables(conn)
         registros.init_tables(conn)
         expediente.init_tables(conn)
+        abiertos.init_tables(conn)
+        al_dia.init_tables(conn)
+        vigilados.init_tables(conn)
     if os.environ.get("VIGIA_DISABLE_BACKGROUND") != "1":
         threading.Thread(target=_auto_sync_loop, daemon=True).start()
     yield
 
 
-app = FastAPI(title="SECOP Vigía API", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="SECOP Vigía API", version="0.4.0", lifespan=lifespan)
 
-# CORS abierto para desarrollo local. Si despliegas esto públicamente,
-# restringe allow_origins a los dominios reales del frontend.
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+# En tu computador solo pueden usar la API las páginas abiertas desde el mismo computador: así un sitio cualquiera que
+# visites no puede leer tus notas ni cambiar nada. En un servidor en la nube (Render define PORT) el frontend puede estar en
+# otro dominio, así que se permite cualquiera, salvo que se indiquen con VIGIA_CORS_ORIGENES.
+_LOCAL = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
+_ORIGENES = [o.strip().rstrip("/") for o in os.environ.get("VIGIA_CORS_ORIGENES", "*" if os.environ.get("PORT") else "").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=_ORIGENES, allow_origin_regex=_LOCAL, allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def solo_origenes_propios(request: Request, call_next: Callable) -> Response:
+    """Rechaza cambios pedidos desde otra página web (el navegador los envía aunque CORS impida leer la respuesta)."""
+    origen = (request.headers.get("origin") or "").rstrip("/")
+    if request.method in ("POST", "PUT", "DELETE", "PATCH") and origen and "*" not in _ORIGENES:
+        mismo = origen.split("://", 1)[-1] == request.headers.get("host")
+        if not (mismo or origen in _ORIGENES or re.match(_LOCAL, origen)):
+            return Response('{"detail":"Esta acción solo se puede hacer desde la página de Vigía."}', status_code=403, media_type="application/json")
+    return await call_next(request)
 
 
 @contextmanager
@@ -181,13 +207,57 @@ def _ingest_and_scan(lookback_days: int, departamento: str | None = None) -> Cal
             default_lookback_days=lookback_days,
             progress_cb=progress,
         )
+        cambios = _poner_al_dia(job)
         procesos = _actualizar_procesos(job)
         _actualizar_registros(job)
         job["step"] = "analizando"
         scan = irregularity_engine.run_full_scan()
-        return {"descargados": downloaded, "procesos": procesos, "scan": scan}
+        _actualizar_abiertos(job)
+        return {"descargados": downloaded, "al_dia": cambios, "procesos": procesos, "scan": scan, "novedades": _calcular_novedades()}
 
     return work
+
+
+def _poner_al_dia(job: dict[str, Any]) -> dict[str, Any] | None:
+    """Contratos ya guardados que cambiaron (adiciones, prórrogas) y los que se publicaron tarde. Si falla, el escaneo sigue."""
+    if os.environ.get("VIGIA_AL_DIA", "1") == "0":
+        return None
+    job["step"] = "cambios"
+    job["cambios"] = {"hechos": 0, "total": 0}
+
+    def progreso(hechos: int, total: int) -> None:
+        job["cambios"] = {"hechos": hechos, "total": total}
+
+    try:
+        with get_db() as conn:
+            return al_dia.poner_al_dia(conn, progreso=progreso)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudieron revisar los contratos modificados: %s", exc)
+        job["aviso_cambios"] = str(exc)
+    return None
+
+
+def _actualizar_abiertos(job: dict[str, Any]) -> None:
+    """Procesos que se pueden vigilar antes de que se adjudiquen. Si falla, lo demás queda bien."""
+    if os.environ.get("VIGIA_ABIERTOS", "1") == "0":
+        return
+    job["step"] = "procesos abiertos"
+    try:
+        with get_db() as conn:
+            abiertos.actualizar(conn)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudieron descargar los procesos abiertos: %s", exc)
+        job["aviso_abiertos"] = str(exc)
+
+
+def _calcular_novedades() -> int:
+    """Lo nuevo de cada vigilado. Nunca interrumpe el trabajo que lo llama."""
+    try:
+        with get_db() as conn:
+            return vigilados.calcular(conn)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudieron calcular las novedades: %s", exc)
+        return 0
 
 
 def _actualizar_procesos(job: dict[str, Any]) -> dict[str, Any] | None:
@@ -230,12 +300,14 @@ def _registros_y_escaneo(job: dict[str, Any]) -> dict[str, Any]:
     if job.get("aviso_registros"):
         raise RuntimeError(job["aviso_registros"])
     job["step"] = "analizando"
-    return {"registros": res, "scan": irregularity_engine.run_full_scan()}
+    scan = irregularity_engine.run_full_scan()
+    return {"registros": res, "scan": scan, "novedades": _calcular_novedades()}
 
 
 def _scan_only(job: dict[str, Any]) -> dict[str, Any]:
     job["step"] = "analizando"
-    return {"scan": irregularity_engine.run_full_scan()}
+    scan = irregularity_engine.run_full_scan()
+    return {"scan": scan, "novedades": _calcular_novedades()}
 
 
 def _auto_sync_loop() -> None:
@@ -245,11 +317,16 @@ def _auto_sync_loop() -> None:
         with get_db() as conn:
             count = conn.execute("SELECT COUNT(*) FROM contratos").fetchone()[0]
             scanned = conn.execute("SELECT COUNT(*) FROM scan_runs WHERE status='ok'").fetchone()[0]
+            ultima = conn.execute("SELECT MAX(last_run_at) FROM ingest_state WHERE dataset_id NOT LIKE '%:%'").fetchone()[0]
         if count == 0:
             log.info("Base vacía: descargando los últimos %s días de SECOP II…", INITIAL_DAYS)
             jobs.start("sync_inicial", _ingest_and_scan(INITIAL_DAYS))
         elif scanned == 0:
             jobs.start("escaneo_inicial", _scan_only)
+        elif AUTO_SYNC_HOURS > 0 and mantenimiento._horas(ultima) > AUTO_SYNC_HOURS:
+            # Quien apaga el computador todos los días nunca llegaba a las 6 horas: se actualiza al abrir si hace falta.
+            log.info("La última descarga fue hace más de %g horas: actualizando…", AUTO_SYNC_HOURS)
+            jobs.start("sync_automatica", _ingest_and_scan(INITIAL_DAYS))
     except Exception as exc:  # noqa: BLE001
         log.warning("Sincronización inicial no ejecutada: %s", exc)
 
@@ -281,9 +358,10 @@ def _build_where_clause(
     where: list[str] = list(extra_conditions or [])
     params: list[Any] = []
     if q:
-        where.append("(c.nombre_entidad LIKE ? OR c.proveedor_adjudicado LIKE ? OR c.documento_proveedor = ? OR c.id_contrato = ? OR c.objeto_del_contrato LIKE ?)")
-        like = f"%{q}%"
-        params.extend([like, like, q, q, like])
+        q = q.strip()
+        texto_sql, texto_params = db.filtro_texto(["c.nombre_entidad", "c.proveedor_adjudicado", "c.objeto_del_contrato"], q)
+        where.append(f"({texto_sql} OR c.documento_proveedor = ? OR c.nit_entidad = ? OR c.id_contrato = ?)")
+        params.extend([*texto_params, q, q, q])
     if departamento:
         where.append("c.departamento = ?")
         params.append(departamento)
@@ -479,7 +557,8 @@ def get_contract_alerts(id_contrato: str) -> dict[str, Any]:
         row = conn.execute(
             """SELECT nombre_entidad, proveedor_adjudicado, documento_proveedor, valor_del_contrato, valor_pagado,
                       fecha_de_firma, fecha_inicio, fecha_fin, modalidad_de_contratacion, objeto_del_contrato,
-                      proceso_de_compra, urlproceso, departamento, municipio
+                      proceso_de_compra, urlproceso, departamento, municipio, proveedor_key, estado_contrato,
+                      supervisor_nombre, ordenador_nombre
                FROM contratos WHERE id_contrato = ?""",
             (id_contrato,),
         ).fetchone()
@@ -507,9 +586,14 @@ def get_contract_alerts(id_contrato: str) -> dict[str, Any]:
     for a in result["alerts"]:
         normas = LEGAL.get(a["rule_id"], {}).get("normas") or []
         a["norma"] = normas[0] if normas else None
+    with get_db() as conn:
+        cambios = al_dia.cambios_de(conn, id_contrato)
+        vigilado = conn.execute("SELECT id FROM vigilados WHERE tipo = 'entidad' AND clave = ?", (contrato_info["nombre_entidad"],)).fetchone()
     rs = result["risk_score"]
     return {
         "id_contrato": id_contrato,
+        "cambios": cambios,
+        "entidad_vigilada": bool(vigilado),
         "contrato": contrato_info,
         "risk_score": rs["total_score"] if rs else 0,
         "risk_level": rs["risk_level"] if rs else "sin_alertas",
@@ -645,7 +729,7 @@ def stats_irregularidades(f: Filters = Depends()) -> dict[str, Any]:
             params,
         )}
         valor = conn.execute(
-            f"SELECT COALESCE(SUM(c.valor_del_contrato),0) FROM risk_scores rs JOIN contratos c ON rs.id_contrato = c.id_contrato {where_sql} {'AND' if where_sql else 'WHERE'} rs.risk_level IN ('alto','critico')",
+            f"SELECT COALESCE(SUM(c.valor_del_contrato),0) FROM risk_scores rs JOIN contratos c ON rs.id_contrato = c.id_contrato {where_sql} AND rs.risk_level IN ('alto','critico') AND {SIN_ERRORES_DE_VALOR}",
             params,
         ).fetchone()[0]
     return {
@@ -751,6 +835,8 @@ class PaqueteRequest(BaseModel):
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 TIPOS_DOCUMENTO = {"peticion_entidad", "solicitud_contraloria", "solicitud_procuraduria", "solicitud_sic", "solicitud_fiscalia", "solicitud_transparencia"}
+# Lo que se puede pedir de cualquier contrato. Denunciar o demandar exige que haya al menos un hallazgo.
+SIN_HALLAZGOS = {"peticion_entidad", "tutela", "insistencia", "queja_no_respuesta"}
 
 
 def _attachment(content: bytes, media: str, filename: str) -> Response:
@@ -783,7 +869,7 @@ def list_casos(
                 return s["estado"] == estado
             elegidos = [s for s in seg.values() if incluye(s)]
             elegidos.sort(key=lambda s: (not s["vencido"], s.get("fecha_vence") or "9999", s.get("actualizado") or ""))
-            cases = casos.summaries_for(conn, [(s["entidad"], s["proveedor_key"]) for s in elegidos])
+            cases = casos.summaries_for(conn, [(s["entidad"], s["proveedor_key"], s.get("id_contrato")) for s in elegidos])
     for c in cases:
         c["seguimiento"] = seg.get(c["id"])
     if estado == "activos":
@@ -793,11 +879,20 @@ def list_casos(
     return cases[:limit]
 
 
+def _buscar_caso(conn: sqlite3.Connection, case_id: str, seg: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """El caso agrupado o, si el seguimiento empezó en un contrato suelto, ese contrato."""
+    seg = seg or seguimiento.obtener(conn, case_id, historial=False)
+    case = casos.get_case(conn, case_id, seg["entidad"] if seg else None, seg["proveedor_key"] if seg else None)
+    if not case and seg and seg.get("id_contrato"):
+        case = casos.caso_de_contrato(conn, seg["id_contrato"])
+    return case
+
+
 @app.get("/api/casos/{case_id}")
 def get_caso(case_id: str) -> dict[str, Any]:
     with get_db() as conn:
         seg = seguimiento.obtener(conn, case_id)
-        case = casos.get_case(conn, case_id, seg["entidad"] if seg else None, seg["proveedor_key"] if seg else None)
+        case = _buscar_caso(conn, case_id, seg)
     if not case:
         raise HTTPException(status_code=404, detail="Caso no encontrado (¿se volvió a ejecutar el análisis?)")
     case["seguimiento"] = seg
@@ -857,7 +952,15 @@ def export_seguimiento() -> Response:
             "radicado_ante": s["radicado_ante"], "numero_radicado": s["radicado_numero"], "fecha_radicado": s["fecha_radicado"],
             "vence": s["fecha_vence"], "vencido": "SI" if s["vencido"] else "", "notas": s["notas"], "actualizado": s["actualizado"],
         } for s in seguimiento.todos(conn).values()]
-    return _csv_response(reports.to_csv(rows), "seguimiento_casos.csv")
+    return _csv_response(reports.to_csv(rows), "seguimiento_casos")
+
+
+@app.get("/api/seguimiento.ics")
+def calendario_seguimiento() -> Response:
+    """Calendario con las fechas en que vencen las respuestas, para importarlo en Google Calendar, Outlook o el celular."""
+    with get_db() as conn:
+        filas = list(seguimiento.todos(conn).values())
+    return _attachment(escalamiento.calendario(filas).encode("utf-8"), "text/calendar; charset=utf-8", "vigia_plazos.ics")
 
 
 # ---------------------------------------------------------------------------
@@ -944,7 +1047,7 @@ def _es_local(request: Request) -> bool:
     origen = request.headers.get("origin") or ""
     origen_ok = not origen or bool(re.match(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", origen))
     locales = {"127.0.0.1", "::1", "localhost", *filter(None, os.environ.get("VIGIA_HOSTS_LOCALES", "").split(","))}
-    return host in locales and origen_ok
+    return host in locales and origen_ok and request.headers.get("sec-fetch-site") != "cross-site"
 
 
 @app.get("/api/ia/estado")
@@ -1253,15 +1356,249 @@ def informe_revision(rid: int) -> Response:
 @app.post("/api/casos/{case_id}/documento")
 def documento_caso(case_id: str, req: DocumentoRequest) -> Response:
     """Genera el Word para radicar: petición a la entidad o solicitud ante un órgano de control."""
-    if req.tipo not in TIPOS_DOCUMENTO:
-        raise HTTPException(status_code=400, detail=f"Tipo no válido. Opciones: {sorted(TIPOS_DOCUMENTO)}")
     with get_db() as conn:
-        case = casos.get_case(conn, case_id)
+        seg = seguimiento.obtener(conn, case_id, historial=False)
+        case = _buscar_caso(conn, case_id, seg)
     if not case:
         raise HTTPException(status_code=404, detail="Caso no encontrado")
-    content = docgen.documento(case, req.tipo, req.peticionario.model_dump() if req.peticionario else None)
-    name = f"{req.tipo}_{docgen._slug(case['entidad'], 30)}_{case_id}.docx"
-    return _attachment(content, DOCX_MIME, name)
+    return _documento(case, seg, req, case_id)
+
+
+def _documento(case: dict[str, Any], seg: dict[str, Any] | None, req: DocumentoRequest, sufijo: str) -> Response:
+    pet = req.peticionario.model_dump() if req.peticionario else None
+    if req.tipo in escalamiento.DOCUMENTOS:
+        content = escalamiento.documento(req.tipo, case, seg, pet) if case["hallazgos"] or req.tipo in SIN_HALLAZGOS else None
+    elif req.tipo in TIPOS_DOCUMENTO:
+        content = docgen.documento(case, req.tipo, pet) if case["hallazgos"] or req.tipo in SIN_HALLAZGOS else None
+    else:
+        raise HTTPException(status_code=400, detail=f"Tipo no válido. Opciones: {sorted(TIPOS_DOCUMENTO | set(escalamiento.DOCUMENTOS))}")
+    if content is None:
+        raise HTTPException(status_code=400, detail="Este contrato no tiene hallazgos: primero pide explicaciones a la entidad o revisa sus documentos.")
+    return _attachment(content, DOCX_MIME, f"{req.tipo}_{docgen._slug(case['entidad'], 30)}_{docgen._slug(sufijo, 30)}.docx")
+
+
+# ---------------------------------------------------------------------------
+# Ruta para actuar sobre un contrato (a quién pedir explicaciones, a quién denunciar, cómo demandar)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/contratos/{id_contrato}/ruta")
+def ruta_contrato(id_contrato: str) -> dict[str, Any]:
+    """Los pasos para este contrato, en lenguaje sencillo, con lo que ya se hizo y lo que toca ahora."""
+    with get_db() as conn:
+        r = ruta.construir(conn, id_contrato)
+    if not r:
+        raise HTTPException(status_code=404, detail="Contrato no encontrado")
+    return r
+
+
+@app.post("/api/contratos/{id_contrato}/documento")
+def documento_contrato(id_contrato: str, req: DocumentoRequest) -> Response:
+    """Word listo para firmar sobre un solo contrato: petición, denuncia, tutela, acción popular…"""
+    with get_db() as conn:
+        case = casos.caso_de_contrato(conn, id_contrato)
+        if not case:
+            raise HTTPException(status_code=404, detail="Contrato no encontrado")
+        seg = seguimiento.obtener(conn, case["id"], historial=False)
+    return _documento(case, seg, req, id_contrato)
+
+
+@app.put("/api/contratos/{id_contrato}/seguimiento")
+def seguimiento_contrato(id_contrato: str, datos: SeguimientoIn) -> dict[str, Any]:
+    """Anota que ya se radicó (o en qué va) desde el contrato. Comparte el seguimiento con el caso de la entidad y el contratista."""
+    with get_db() as conn:
+        case = casos.caso_de_contrato(conn, id_contrato)
+        if not case:
+            raise HTTPException(status_code=404, detail="Contrato no encontrado")
+        try:
+            return seguimiento.guardar(conn, case["id"], datos.model_dump(exclude_unset=True), entidad=case["entidad"],
+                                       proveedor_key=case["proveedor_key"], proveedor=case["proveedor"], id_contrato=id_contrato)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/contratos/{id_contrato}/comparar")
+def comparar_contrato(id_contrato: str) -> dict[str, Any]:
+    """Cuánto cuestan los contratos más parecidos de la base."""
+    with get_db() as conn:
+        r = comparador.comparar(conn, id_contrato)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Contrato no encontrado")
+    return r
+
+
+# ---------------------------------------------------------------------------
+# Procesos abiertos: todavía se pueden corregir
+# ---------------------------------------------------------------------------
+
+@app.get("/api/abiertos")
+def listar_abiertos(
+    q: str | None = Query(None, max_length=200), departamento: str | None = None, municipio: str | None = None, modalidad: str | None = None,
+    solo_senales: bool = False, orden: str = Query("senales", pattern="^(senales|cierre|valor|nuevos)$"),
+    limit: int = Query(30, ge=1, le=200), offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    with get_db() as conn:
+        return abiertos.listar(conn, q, departamento, municipio, modalidad, solo_senales, orden, limit, offset)
+
+
+@app.post("/api/abiertos/actualizar")
+def actualizar_abiertos() -> dict[str, Any]:
+    """Descarga los procesos abiertos (unos segundos) y calcula las novedades de lo que se vigila."""
+    if jobs.busy():
+        raise HTTPException(status_code=409, detail="Vigía está actualizando los contratos; al terminar también actualiza los procesos abiertos.")
+    with get_db() as conn:
+        try:
+            r = abiertos.actualizar(conn)
+        except ConnectionError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {**r, "novedades": _calcular_novedades()}
+
+
+@app.get("/api/abiertos/{id_proceso}")
+def detalle_abierto(id_proceso: str) -> dict[str, Any]:
+    with get_db() as conn:
+        p = abiertos.obtener(conn, id_proceso)
+    if not p:
+        raise HTTPException(status_code=404, detail="Este proceso ya no está abierto.")
+    return p
+
+
+class ObservacionRequest(BaseModel):
+    peticionario: Peticionario | None = None
+
+
+@app.post("/api/abiertos/{id_proceso}/observacion")
+def observacion_abierto(id_proceso: str, req: ObservacionRequest, formato: str = Query("texto", pattern="^(texto|docx)$")) -> Any:
+    """La observación ciudadana al proceso, en texto para copiar o en Word."""
+    pet = req.peticionario.model_dump() if req.peticionario else None
+    with get_db() as conn:
+        p = abiertos.obtener(conn, id_proceso)
+    if not p:
+        raise HTTPException(status_code=404, detail="Este proceso ya no está abierto.")
+    if formato == "docx":
+        return _attachment(abiertos.observacion_docx(p, pet), DOCX_MIME, f"observacion_{docgen._slug(p['referencia'] or id_proceso, 40)}.docx")
+    return abiertos.observacion(p, pet)
+
+
+# ---------------------------------------------------------------------------
+# Vigilados y novedades
+# ---------------------------------------------------------------------------
+
+class VigiladoIn(BaseModel):
+    tipo: str
+    clave: str
+    nombre: str | None = None
+
+
+@app.get("/api/vigilados")
+def listar_vigilados() -> dict[str, Any]:
+    with get_db() as conn:
+        return {"vigilados": vigilados.listar(conn), "sin_ver": vigilados.sin_ver(conn), "tipos": vigilados.TIPOS}
+
+
+@app.post("/api/vigilados")
+def agregar_vigilado(v: VigiladoIn) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return vigilados.agregar(conn, v.tipo, v.clave, v.nombre)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/vigilados/{vid}")
+def quitar_vigilado(vid: int) -> dict[str, Any]:
+    with get_db() as conn:
+        if not vigilados.quitar(conn, vid):
+            raise HTTPException(status_code=404, detail="No estaba en tu lista.")
+    return {"ok": True}
+
+
+@app.get("/api/novedades")
+def listar_novedades(vigilado: int | None = None, todas: bool = False, limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
+    with get_db() as conn:
+        return {"sin_ver": vigilados.sin_ver(conn), "novedades": vigilados.novedades(conn, vigilado, not todas, limit)}
+
+
+@app.post("/api/novedades/vistas")
+def marcar_novedades(vigilado: int | None = None) -> dict[str, Any]:
+    with get_db() as conn:
+        return {"marcadas": vigilados.marcar_vistas(conn, vigilado), "sin_ver": vigilados.sin_ver(conn)}
+
+
+# ---------------------------------------------------------------------------
+# Fichas de entidad, contratista, municipio o departamento
+# ---------------------------------------------------------------------------
+
+def _ficha(tipo: str, clave: str) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            f = fichas.ficha(conn, tipo, clave)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not f:
+        raise HTTPException(status_code=404, detail="No hay contratos de eso en tu base.")
+    return f
+
+
+@app.get("/api/buscar")
+def buscar_todo(q: str = Query(..., min_length=1, max_length=120)) -> dict[str, Any]:
+    """Buscador general: contratos por número, entidades, municipios y contratistas por nombre o documento."""
+    q = q.strip()
+    with get_db() as conn:
+        contratos = [dict(r) for r in conn.execute(
+            "SELECT id_contrato, nombre_entidad, proveedor_adjudicado, valor_del_contrato FROM contratos WHERE id_contrato = ? LIMIT 1", (q.upper(),))]
+        return {"contratos": contratos, "resultados": fichas.buscar(conn, q)}
+
+
+@app.get("/api/ficha/{tipo}")
+def ver_ficha(tipo: str, clave: str = Query(..., max_length=400)) -> dict[str, Any]:
+    return _ficha(tipo, clave)
+
+
+@app.get("/api/ficha/{tipo}/informe.pdf")
+def informe_ficha(tipo: str, clave: str = Query(..., max_length=400)) -> Response:
+    """Informe ciudadano en PDF, para compartir con la comunidad, una veeduría o un periodista."""
+    f = _ficha(tipo, clave)
+    try:
+        contenido = fichas.pdf(f)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return _attachment(contenido, "application/pdf", f"informe_{tipo}_{docgen._slug(f['nombre'], 40)}.pdf")
+
+
+# ---------------------------------------------------------------------------
+# Estado de Vigía y respaldo
+# ---------------------------------------------------------------------------
+
+@app.get("/api/diagnostico")
+def diagnostico_vigia() -> dict[str, Any]:
+    with get_db() as conn:
+        d = mantenimiento.diagnostico(conn, DB_PATH, revision_gratis.estado(), ocr.estado())
+    d["auto_sync_horas"] = AUTO_SYNC_HOURS
+    return d
+
+
+@app.get("/api/respaldo.zip")
+def descargar_respaldo(request: Request) -> Response:
+    """Seguimiento, vigilados y revisiones, en un ZIP. Solo desde el computador donde corre Vigía."""
+    if not _es_local(request):
+        raise HTTPException(status_code=403, detail="El respaldo solo se puede descargar desde el computador donde corre Vigía.")
+    with get_db() as conn:
+        contenido = mantenimiento.respaldar(conn)
+    return _attachment(contenido, "application/zip", f"vigia_respaldo_{datetime.now():%Y%m%d_%H%M}.zip")
+
+
+@app.post("/api/respaldo/restaurar")
+async def restaurar_respaldo(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
+    if not _es_local(request):
+        raise HTTPException(status_code=403, detail="El respaldo solo se puede restaurar desde el computador donde corre Vigía.")
+    contenido = await file.read(mantenimiento.MAX_RESPALDO + 1)
+    if len(contenido) > mantenimiento.MAX_RESPALDO:
+        raise HTTPException(status_code=400, detail="El archivo es demasiado grande para ser un respaldo de Vigía.")
+    with get_db() as conn:
+        try:
+            return {"restaurado": mantenimiento.restaurar(conn, contenido)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/casos/paquete")

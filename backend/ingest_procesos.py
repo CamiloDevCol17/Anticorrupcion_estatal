@@ -62,10 +62,12 @@ FIELD_MAP = {
     'visualizaciones_del': 'visualizaciones',
     'fecha_adjudicacion': 'fecha_adjudicacion',
     'adjudicado': 'adjudicado',
+    'valor_total_adjudicacion': 'valor_adjudicado',   # valor inicial, para comparar con el actual (R24)
     'tipo_de_contrato': 'tipo_contrato',
     'id_del_proceso': 'codigo_proceso',
 }
-EXTRA_COLUMNS = {"visualizaciones": "INTEGER", "fecha_adjudicacion": "TEXT", "adjudicado": "INTEGER"}
+EXTRA_COLUMNS = {"visualizaciones": "INTEGER", "fecha_adjudicacion": "TEXT", "adjudicado": "INTEGER",
+                 "valor_adjudicado": "REAL"}
 
 # ---------------------------------------------------------------------------
 # DB Setup
@@ -197,6 +199,11 @@ def parse_record(rec: dict) -> dict | None:
         row['visualizaciones'] = entero('visualizaciones_del')
         row['adjudicado'] = 1 if str(rec.get('adjudicado', '')).strip().lower() in ('si', 'sí') else 0
         
+        try:
+            row['valor_adjudicado'] = float(str(rec.get('valor_total_adjudicacion') or 0).replace(',', '').replace('$', ''))
+        except ValueError:
+            row['valor_adjudicado'] = 0.0
+
         row['tipo_contrato'] = rec.get('tipo_de_contrato', '')
         row['codigo_proceso'] = rec.get('id_del_proceso', '')
         
@@ -280,12 +287,12 @@ def guardar(rows: list) -> None:
                 (proceso_de_compra, nombre_entidad, departamento, municipio,
                  modalidad, estado_proceso, cuantia, fecha_publicacion,
                  fecha_cierre, numero_oferentes, tipo_contrato, codigo_proceso,
-                 visualizaciones, fecha_adjudicacion, adjudicado)
+                 visualizaciones, fecha_adjudicacion, adjudicado, valor_adjudicado)
             VALUES
                 (:proceso_de_compra, :nombre_entidad, :departamento, :municipio,
                  :modalidad, :estado_proceso, :cuantia, :fecha_publicacion,
                  :fecha_cierre, :numero_oferentes, :tipo_contrato, :codigo_proceso,
-                 :visualizaciones, :fecha_adjudicacion, :adjudicado)
+                 :visualizaciones, :fecha_adjudicacion, :adjudicado, :valor_adjudicado)
             ON CONFLICT(proceso_de_compra) DO UPDATE SET
                 nombre_entidad=excluded.nombre_entidad, departamento=excluded.departamento,
                 municipio=excluded.municipio, modalidad=excluded.modalidad,
@@ -293,16 +300,21 @@ def guardar(rows: list) -> None:
                 fecha_publicacion=excluded.fecha_publicacion, fecha_cierre=excluded.fecha_cierre,
                 numero_oferentes=excluded.numero_oferentes, tipo_contrato=excluded.tipo_contrato,
                 codigo_proceso=excluded.codigo_proceso, visualizaciones=excluded.visualizaciones,
-                fecha_adjudicacion=excluded.fecha_adjudicacion, adjudicado=excluded.adjudicado
+                fecha_adjudicacion=excluded.fecha_adjudicacion, adjudicado=excluded.adjudicado,
+                valor_adjudicado=excluded.valor_adjudicado
             WHERE excluded.adjudicado >= COALESCE(procesos.adjudicado, 0)
         """, rows)
+        # Si la fila guardada estaba adjudicada y la nueva no, se conserva la vieja: que no quede
+        # «sin dato» de valor adjudicado, o se volvería a pedir en cada actualización.
+        conn.executemany("""UPDATE procesos SET valor_adjudicado = :valor_adjudicado
+            WHERE proceso_de_compra = :proceso_de_compra AND valor_adjudicado IS NULL""", rows)
         conn.commit()
 
 
 def pendientes(refrescar: bool = False) -> list:
     """Procesos con convocatoria pública de los contratos locales que faltan (o que se bajaron con
-    la versión vieja, sin la columna 'adjudicado'). Con refrescar=True, todos los de esos contratos."""
-    filtro = "" if refrescar else "AND (p.proceso_de_compra IS NULL OR p.adjudicado IS NULL)"
+    una versión vieja, sin 'adjudicado' o sin 'valor_adjudicado'). Con refrescar=True, todos los de esos contratos."""
+    filtro = "" if refrescar else "AND (p.proceso_de_compra IS NULL OR p.adjudicado IS NULL OR p.valor_adjudicado IS NULL)"
     ids = set()
     with get_connection() as conn:
         for proceso, modalidad in conn.execute(f"""
@@ -423,4 +435,5 @@ if __name__ == '__main__':
               "o ejecuta este script sin --sin-analizar.")
     else:
         print()
-        analizar_desde_consola(DB_PATH, ("R15_VENTANA_LICITACION_CORTA", "R15_OFERENTE_UNICO"))
+        analizar_desde_consola(DB_PATH, ("R15_VENTANA_LICITACION_CORTA", "R15_OFERENTE_UNICO",
+                                         "R24_ADICION_SUPERA_TOPE", "R28_OFERENTE_UNICO_REITERADO"))

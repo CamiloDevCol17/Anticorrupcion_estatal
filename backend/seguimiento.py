@@ -49,6 +49,9 @@ def init_tables(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_seg_eventos ON seguimiento_eventos(case_id, id);
         """
     )
+    # Contrato desde el que se empezó el seguimiento (para los que no forman un caso agrupado).
+    if "id_contrato" not in {r[1] for r in conn.execute("PRAGMA table_info(seguimiento)")}:
+        conn.execute("ALTER TABLE seguimiento ADD COLUMN id_contrato TEXT")
 
 
 def _now() -> str:
@@ -98,7 +101,7 @@ def todos(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
 
 
 def guardar(conn: sqlite3.Connection, cid: str, datos: dict[str, Any], entidad: str | None = None,
-            proveedor_key: str | None = None, proveedor: str | None = None) -> dict[str, Any]:
+            proveedor_key: str | None = None, proveedor: str | None = None, id_contrato: str | None = None) -> dict[str, Any]:
     """Crea o actualiza el seguimiento. Calcula el vencimiento si se radicó y no se indicó."""
     init_tables(conn)
     estado = datos.get("estado")
@@ -122,17 +125,18 @@ def guardar(conn: sqlite3.Connection, cid: str, datos: dict[str, Any], entidad: 
     ahora = _now()
     conn.execute(
         """INSERT INTO seguimiento (case_id, entidad, proveedor_key, proveedor, estado, notas, radicado_numero, radicado_ante,
-                                    fecha_radicado, fecha_vence, creado, actualizado)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                                    fecha_radicado, fecha_vence, creado, actualizado, id_contrato)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(case_id) DO UPDATE SET
                entidad = COALESCE(excluded.entidad, seguimiento.entidad),
                proveedor_key = COALESCE(excluded.proveedor_key, seguimiento.proveedor_key),
                proveedor = COALESCE(excluded.proveedor, seguimiento.proveedor),
                estado = excluded.estado, notas = excluded.notas, radicado_numero = excluded.radicado_numero,
                radicado_ante = excluded.radicado_ante, fecha_radicado = excluded.fecha_radicado,
-               fecha_vence = excluded.fecha_vence, actualizado = excluded.actualizado""",
+               fecha_vence = excluded.fecha_vence, actualizado = excluded.actualizado,
+               id_contrato = COALESCE(seguimiento.id_contrato, excluded.id_contrato)""",
         (cid, entidad, proveedor_key, proveedor, nuevo["estado"], nuevo.get("notas"), nuevo.get("radicado_numero"),
-         nuevo.get("radicado_ante"), nuevo.get("fecha_radicado"), nuevo.get("fecha_vence"), ahora, ahora),
+         nuevo.get("radicado_ante"), nuevo.get("fecha_radicado"), nuevo.get("fecha_vence"), ahora, ahora, id_contrato),
     )
     cambios = []
     if nuevo["estado"] != actual.get("estado"):

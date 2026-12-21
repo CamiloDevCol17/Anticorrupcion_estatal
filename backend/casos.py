@@ -25,9 +25,11 @@ from legal import AUTORIDADES, DOCUMENTOS_BASE, LEGAL, SOLIDEZ_ORDEN, contralori
 
 STRONG_RULES = [r for r, v in LEGAL.items() if v["solidez"] == "fuerte"]
 # Reglas que abren un caso aunque su evidencia sea «media»: señalan una prohibición legal concreta que
-# amerita un derecho de petición (fraccionamiento, posible colusión, sanciones del contratista, Ley de Garantías).
+# amerita un derecho de petición (fraccionamiento, posible colusión, sanciones del contratista, Ley de Garantías,
+# supervisión ejercida por un contratista, oferente único reiterado).
 CASE_RULES = STRONG_RULES + ["R1_FRACCIONAMIENTO", "R17_REPRESENTANTE_COMPARTIDO", "R21_SANCIONADO_DESTITUCION",
-                             "R22_MULTAS_REITERADAS", "R23_CONVENIO_PERIODO_ELECTORAL"]
+                             "R22_MULTAS_REITERADAS", "R23_CONVENIO_PERIODO_ELECTORAL", "R25_SUPERVISOR_CONTRATISTA",
+                             "R28_OFERENTE_UNICO_REITERADO"]
 AUTORIDAD_ORDEN = ["entidad", "contraloria", "procuraduria", "sic", "fiscalia"]
 # id de caso -> (entidad, proveedor_key), para abrir un caso sin recalcular todos
 _KEYS: dict[str, tuple[str | None, str]] = {}
@@ -215,15 +217,22 @@ def _summary(c: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def summaries_for(conn: sqlite3.Connection, pares: list[tuple[str | None, str]]) -> list[dict[str, Any]]:
-    """Resumen de casos concretos (los que el usuario está siguiendo), sin importar los filtros."""
+def summaries_for(conn: sqlite3.Connection, pares: list[tuple[str | None, str, str | None]]) -> list[dict[str, Any]]:
+    """Resumen de casos concretos (los que el usuario está siguiendo), sin importar los filtros.
+
+    Cada par lleva también el contrato desde el que se empezó: si no hay un caso agrupado, se muestra ese contrato."""
     out = []
-    for entidad, key in pares:
+    for entidad, key, id_contrato in pares:
         if not key:
             continue
         cond, param = _key_condition(key)
         groups = _group(_candidate_rows(conn, "", [], f"c.nombre_entidad IS ? AND {cond}", (entidad, param)))
-        out.extend(_summary(c) for c in groups.values())
+        if groups:
+            out.extend(_summary(c) for c in groups.values())
+        elif id_contrato:
+            caso = caso_de_contrato(conn, id_contrato)
+            if caso:
+                out.append(_summary(caso))
     return out
 
 
@@ -248,7 +257,27 @@ def get_case(conn: sqlite3.Connection, cid: str, entidad: str | None = None,
     case = groups.get(cid)
     if not case:
         return None
+    _completar(conn, case)
+    _KEYS[cid] = (case["entidad"], case["proveedor_key"])
+    return case
 
+
+def caso_de_contrato(conn: sqlite3.Connection, id_contrato: str) -> dict[str, Any] | None:
+    """Un caso con un solo contrato, tenga o no hallazgos (para pedir explicaciones o denunciar cualquiera).
+
+    Conserva el id del caso «entidad + contratista»: así el seguimiento es el mismo en la lista de casos y en el contrato."""
+    fila = conn.execute(f"SELECT {_CONTRACT_COLS} FROM contratos c LEFT JOIN risk_scores rs ON rs.id_contrato = c.id_contrato "
+                        "WHERE c.id_contrato = ?", (id_contrato,)).fetchone()
+    if not fila:
+        return None
+    case = next(iter(_group([fila]).values()))
+    _completar(conn, case)
+    case["un_contrato"] = True
+    return case
+
+
+def _completar(conn: sqlite3.Connection, case: dict[str, Any]) -> None:
+    """Agrega al caso hallazgos, contexto, documentos y preguntas para pedir, autoridades y ruta."""
     ids = [c["id_contrato"] for c in case["contratos"]]
     alerts_by_rule: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for i in range(0, len(ids), 900):
@@ -353,15 +382,13 @@ def get_case(conn: sqlite3.Connection, cid: str, entidad: str | None = None,
         "contraloria_sugerida": contraloria_sugerida(case["entidad"], case["departamento"]),
         "revision_documental": revision_documental,
     })
-    _KEYS[cid] = (case["entidad"], case["proveedor_key"])
-    return case
 
 
 def _narrativa(case: dict[str, Any], hallazgos: list[dict[str, Any]], ctx: dict[str, Any]) -> str:
     fechas = sorted(c["fecha_de_firma"][:10] for c in case["contratos"] if c["fecha_de_firma"])
     periodo = f" entre el {fechas[0]} y el {fechas[-1]}" if len(fechas) > 1 else (f" el {fechas[0]}" if fechas else "")
     partes = [
-        f"Según SECOP II, {case['entidad']} celebró {case['num_contratos']} contrato(s) con hallazgos con "
+        f"Según SECOP II, {case['entidad']} celebró {case['num_contratos']} contrato(s){' con hallazgos' if case['reglas'] else ''} con "
         f"{case['proveedor']}{' (documento ' + case['documento_proveedor'] + ')' if case['documento_proveedor'] else ''}"
         f"{periodo}, por un valor total de {_money(case['valor_total'])}."
     ]

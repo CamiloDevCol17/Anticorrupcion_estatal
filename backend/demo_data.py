@@ -135,7 +135,7 @@ def generate(n: int = 2000, seed: int = 7, start: date = date(2025, 11, 1), days
     # R18: persona natural con 4 contratos simultáneos en distintas entidades
     for k, ent in enumerate(("ALCALDÍA DE CALI", "ALCALDÍA DE PASTO", "ALCALDÍA DE BUGA", "ALCALDÍA DE GIRÓN")):
         s = start + timedelta(days=10 + k)
-        recs.append(anom("R18", k, nombre_entidad=ent, documento_proveedor="1088777666",
+        recs.append(anom("R18", k, nombre_entidad=ent, documento_proveedor="1088777666", tipo_de_contrato="Prestación de servicios",
                          tipodocproveedor="Cédula de Ciudadanía", proveedor_adjudicado="PERSONA MULTICONTRATO",
                          fecha_de_inicio_del_contrato=f"{s.isoformat()}T00:00:00.000",
                          fecha_de_fin_del_contrato=f"{(s + timedelta(days=150)).isoformat()}T00:00:00.000",

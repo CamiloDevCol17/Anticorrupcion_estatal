@@ -149,7 +149,7 @@ LEGAL: dict[str, dict[str, Any]] = {
     },
     "R7_VALOR_ATIPICO_ESTADISTICO": {
         "solidez": "media",
-        "explicacion": "El valor es muchas veces mayor que el de contratos similares (misma modalidad y departamento).",
+        "explicacion": "El valor es muchas veces mayor que el de contratos similares (misma modalidad, tipo y departamento).",
         "normas": ["Principio de economía (art. 25 de la Ley 80 de 1993)."],
         "documentos": ["Estudio de mercado, cotizaciones y análisis del sector que soportan el valor."],
         "preguntas": ["¿Qué cotizaciones o referencias de precio se usaron para fijar el valor?"],
@@ -201,9 +201,9 @@ LEGAL: dict[str, dict[str, Any]] = {
         "autoridades": ["entidad", "procuraduria"],
     },
     "R12_EJECUCION_CORTA_VALOR_ALTO": {
-        "solidez": "fuerte",
-        "explicacion": "Un contrato de alto valor tiene un plazo de ejecución muy corto, lo que es difícil de cumplir "
-                       "y puede indicar pagos por trabajo no realizado.",
+        "solidez": "media",
+        "explicacion": "Un contrato de alto valor tiene un plazo de ejecución muy corto. En obras y servicios es difícil de "
+                       "cumplir y conviene verificar que el trabajo se hizo completo; en compras y seguros es corriente.",
         "normas": ["Deber de planeación (art. 25 de la Ley 80 de 1993) y vigilancia de la ejecución (arts. 83 y 84 de la Ley 1474 de 2011)."],
         "documentos": [
             "Informes de supervisión o interventoría y acta de recibo a satisfacción.",
@@ -214,7 +214,8 @@ LEGAL: dict[str, dict[str, Any]] = {
     },
     "R13_DESAJUSTE_GEOGRAFICO": {
         "solidez": "debil",
-        "explicacion": "El contratista tiene domicilio en una región distinta a la de la entidad.",
+        "explicacion": "La dirección que registró el representante legal nombra una región distinta a la de la entidad. Es "
+                       "legal y frecuente; solo sirve como contexto junto a otras señales.",
         "normas": [],
         "documentos": [],
         "preguntas": [],
@@ -394,6 +395,116 @@ LEGAL: dict[str, dict[str, Any]] = {
                        "implica ejecución de recursos públicos, si esa es la explicación."],
         "preguntas": ["¿Por qué se celebró este convenio interadministrativo dentro de los cuatro meses anteriores a las elecciones?"],
         "autoridades": ["entidad", "procuraduria"],
+    },
+    "R24_ADICION_SUPERA_TOPE": {
+        "solidez": "fuerte",
+        "explicacion": "El contrato vale hoy bastante más de lo que se adjudicó, y el aumento supera el tope legal: los "
+                       "contratos no pueden adicionarse en más del 50 % de su valor inicial, medido en salarios mínimos. "
+                       "Adicionar de más evita una nueva convocatoria y entrega recursos sin competencia. Hay que descartar "
+                       "un error de registro en SECOP o que el valor inicial real fuera distinto del adjudicado.",
+        "normas": [
+            "Los contratos no podrán adicionarse en más del 50 % de su valor inicial, expresado en salarios mínimos legales "
+            "mensuales (parágrafo del art. 40 de la Ley 80 de 1993). Las interventorías tienen una excepción (art. 85 de la Ley 1474 de 2011).",
+            "Principio de planeación: los estudios previos deben ser completos desde antes de abrir el proceso (art. 25 numerales 7 y 12 de la Ley 80 de 1993).",
+            "Posible contrato sin cumplimiento de requisitos legales (art. 410 del Código Penal), a valorar por la autoridad.",
+        ],
+        "documentos": ["Todos los otrosíes y adiciones, con su fecha, valor y justificación técnica y presupuestal.",
+                       "Cálculo del límite del 50 % en salarios mínimos que hizo la entidad para cada adición."],
+        "preguntas": ["¿Cuál fue el valor inicial del contrato, cuánto suman sus adiciones y cómo se verificó el tope del 50 % en salarios mínimos?"],
+        "autoridades": ["entidad", "contraloria", "procuraduria"],
+    },
+    "R24_ADICION_CERCA_TOPE": {
+        "solidez": "debil",
+        "explicacion": "El contrato creció casi la mitad de su valor o hasta el máximo que permite la ley. No es ilegal por sí "
+                       "mismo, pero sugiere que la necesidad se calculó mal al comienzo o que se prefirió adicionar en lugar de "
+                       "abrir una nueva convocatoria.",
+        "normas": ["Límite de adiciones del 50 % del valor inicial en salarios mínimos (parágrafo del art. 40 de la Ley 80 de 1993).",
+                   "Principio de planeación (art. 25 numerales 7 y 12 de la Ley 80 de 1993)."],
+        "documentos": ["Otrosíes y adiciones con su justificación técnica y presupuestal."],
+        "preguntas": ["¿Qué hechos posteriores a la firma hicieron necesario aumentar el valor del contrato y por qué no se previeron?"],
+        "autoridades": ["entidad", "contraloria"],
+    },
+    "R25_SUPERVISOR_CONTRATISTA": {
+        "solidez": "media",
+        "explicacion": "La persona registrada como supervisora del contrato tenía, cuando se firmó, su propio contrato de "
+                       "prestación de servicios con la misma entidad. La supervisión la debe ejercer la entidad con sus "
+                       "servidores; un contratista puede apoyarla, pero no asumirla por completo. Hay que verificar si esa "
+                       "persona ya se había vinculado como funcionaria o si figura solo como apoyo.",
+        "normas": [
+            "La supervisión la ejerce la misma entidad estatal cuando no se requieren conocimientos especializados; para apoyarla "
+            "puede contratar personal de apoyo mediante prestación de servicios (art. 83 de la Ley 1474 de 2011).",
+            "Los contratistas de apoyo no pueden asumir de forma íntegra, directa y excluyente la supervisión (Concepto C-654 de 2021 de Colombia Compra Eficiente).",
+            "Responsabilidad de los supervisores e interventores (art. 84 de la Ley 1474 de 2011).",
+        ],
+        "documentos": ["Acto o comunicación de designación del supervisor y prueba de su vinculación con la entidad en esa fecha.",
+                       "Informes de supervisión firmados, para verificar quién los suscribe."],
+        "preguntas": ["¿Qué cargo o vínculo tenía con la entidad la persona designada como supervisora en la fecha de firma y durante la ejecución?"],
+        "autoridades": ["entidad", "procuraduria"],
+    },
+    "R26_VENCIDO_SIN_CERRAR": {
+        "solidez": "debil",
+        "explicacion": "La fecha de terminación pasó hace meses, pero el contrato sigue abierto en SECOP y no aparece liquidado. "
+                       "Puede ser solo un registro sin actualizar, pero también una obra sin terminar, un servicio no recibido o "
+                       "saldos sin devolver. Sin liquidación nadie certifica qué se entregó y qué se debe.",
+        "normas": [
+            "Los contratos de tracto sucesivo y los que lo requieran deben liquidarse; no es obligatorio en servicios profesionales y "
+            "de apoyo a la gestión (art. 60 de la Ley 80 de 1993, modificado por el art. 217 del Decreto Ley 019 de 2012).",
+            "Plazos para liquidar: de mutuo acuerdo en el término pactado o en 4 meses; luego unilateralmente en 2 meses; y hasta 2 "
+            "años después (art. 11 de la Ley 1150 de 2007).",
+            "Publicidad de la ejecución de los contratos (Ley 1712 de 2014, arts. 9 literal e y 10).",
+        ],
+        "documentos": ["Acta de recibo final o de entrega a satisfacción.", "Acta de liquidación, o el acto que explique por qué no se ha liquidado.",
+                       "Balance financiero del contrato: pagos, saldos y anticipos por amortizar."],
+        "preguntas": ["¿Se recibió a satisfacción lo contratado, en qué fecha, y por qué el contrato no figura cerrado ni liquidado en SECOP II?"],
+        "autoridades": ["entidad", "contraloria"],
+    },
+    "R27_HONORARIOS_ATIPICOS": {
+        "solidez": "debil",
+        "explicacion": "Lo que se paga al mes a esta persona natural está muy por encima de lo que la misma entidad paga "
+                       "normalmente por servicios de este tipo. Puede tener explicación (alta especialización, que el valor incluya "
+                       "materiales o un producto completo), y esa explicación debe estar en los estudios previos.",
+        "normas": [
+            "Los estudios previos deben justificar el valor estimado del contrato (art. 2.2.1.1.2.1.1 numeral 4 del Decreto 1082 de 2015).",
+            "La contratación directa de servicios profesionales exige verificar la idoneidad o experiencia (art. 2.2.1.2.1.4.9 del Decreto 1082 de 2015).",
+            "En entidades del presupuesto nacional los honorarios tienen un tope: la remuneración total mensual del jefe de la entidad, "
+            "con una excepción para servicios altamente calificados (art. 2.8.4.4.6 del Decreto 1068 de 2015). A las entidades "
+            "territoriales solo les aplica si sus propias normas de presupuesto lo disponen (Concepto C-418 de 2020 de Colombia Compra Eficiente).",
+        ],
+        "documentos": ["Análisis del sector y sustento del valor de los honorarios.", "Hoja de vida y soportes de idoneidad y experiencia del contratista."],
+        "preguntas": ["¿Cómo se calculó el valor mensual de este contrato y por qué es tan distinto de otros contratos de servicios de la entidad?"],
+        "autoridades": ["entidad", "contraloria"],
+    },
+    "R28_OFERENTE_UNICO_REITERADO": {
+        "solidez": "media",
+        "explicacion": "El mismo proveedor ganó varios procesos de la misma entidad y en todos fue el único que presentó oferta. "
+                       "Un proceso con un solo oferente es legal, pero que se repita con el mismo ganador puede indicar "
+                       "requisitos hechos a la medida, plazos que nadie más alcanza o acuerdos para no competir. También puede "
+                       "tener explicación: en municipios pequeños a veces hay un solo proveedor (por ejemplo, de combustible).",
+        "normas": [
+            "Selección objetiva y requisitos proporcionales (art. 5 de la Ley 1150 de 2007); los pliegos deben permitir ofrecimientos "
+            "de la misma índole y escogencia objetiva (art. 24 numeral 5 de la Ley 80 de 1993).",
+            "Prohibición de acuerdos colusorios en contratación pública (art. 47 numeral 9 del Decreto 2153 de 1992; art. 410A del Código Penal).",
+        ],
+        "documentos": ["Pliegos o invitaciones de esos procesos, con los requisitos habilitantes exigidos.",
+                       "Observaciones recibidas y sus respuestas, y las manifestaciones de interés o invitaciones enviadas.",
+                       "Análisis del sector y de los posibles proveedores."],
+        "preguntas": ["¿Por qué solo participó el mismo proveedor en estos procesos y qué hizo la entidad para lograr más competencia?"],
+        "autoridades": ["entidad", "sic", "procuraduria"],
+    },
+    "R29_URGENCIA_MANIFIESTA": {
+        "solidez": "media",
+        "explicacion": "Se contrató directamente alegando una urgencia manifiesta. La ley lo permite solo ante calamidad, fuerza "
+                       "mayor, desastre o situaciones parecidas que no dejan tiempo para un proceso de selección; la falta de "
+                       "planeación no es urgencia. La contraloría debe pronunciarse sobre cada caso y su uso indebido es causal de mala conducta.",
+        "normas": [
+            "Cuándo existe urgencia manifiesta; se declara mediante acto administrativo motivado (art. 42 de la Ley 80 de 1993).",
+            "Los contratos, el acto y el expediente se envían de inmediato al control fiscal, que debe pronunciarse dentro de los "
+            "dos meses siguientes; el uso indebido es causal de mala conducta (art. 43 de la Ley 80 de 1993).",
+        ],
+        "documentos": ["Acto administrativo motivado que declaró la urgencia manifiesta, con las pruebas de los hechos.",
+                       "Constancia del envío del expediente a la contraloría y el pronunciamiento de esta."],
+        "preguntas": ["¿Qué hecho concreto originó la urgencia, por qué no daba tiempo de abrir un proceso, y en qué fecha se envió el expediente a la contraloría?"],
+        "autoridades": ["entidad", "contraloria"],
     },
 }
 

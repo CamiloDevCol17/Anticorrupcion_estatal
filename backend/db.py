@@ -25,7 +25,7 @@ ROOT_DIR = BACKEND_DIR.parent
 
 # Versión del esquema normalizado. Si cambia, los contratos existentes se
 # re-normalizan automáticamente desde raw_json al arrancar.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def resolve_db_path() -> Path:
@@ -44,7 +44,38 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=60000")
     conn.execute("PRAGMA synchronous=NORMAL")
+    conn.create_function("vigia_norm", 1, _sin_tildes, deterministic=True)
     return conn
+
+
+_TILDES = [(a, b) for a, b in zip("áéíóúüñàèìòùâêîôûäëïöãõç", "aeiouunaeiouaeiouaeioaoc")]
+
+
+def _sin_tildes(texto: Any) -> str:
+    """«Alimentación ESCOLAR» → «alimentacion escolar» (para buscar sin importar tildes ni mayúsculas)."""
+    if texto is None:
+        return ""
+    s = str(texto).lower()
+    if not s.isascii():
+        for con, sin in _TILDES:  # varios replace() son más rápidos que recorrer letra por letra
+            s = s.replace(con, sin)
+    return s
+
+
+def filtro_texto(campos: Iterable[str], texto: str) -> tuple[str, list[str]]:
+    """Condición SQL «alguno de estos campos contiene el texto», sin importar tildes ni mayúsculas.
+
+    SQLite no ignora las tildes. Primero filtra con un comodín donde podría ir una letra con tilde (rápido) y solo a lo que
+    pasa le quita las tildes para comprobarlo.
+    """
+    limpio = " ".join(_sin_tildes(texto).split())
+    escapado = re.sub(r"([\\%_])", r"\\\1", limpio)
+    comodin = re.sub(r"[aeioun]", "_", escapado)
+    conds, params = [], []
+    for campo in campos:
+        conds.append(f"({campo} LIKE ? ESCAPE '\\' AND vigia_norm({campo}) LIKE ? ESCAPE '\\')")
+        params += [f"%{comodin}%", f"%{escapado}%"]
+    return f"({' OR '.join(conds)})", params
 
 
 # ---------------------------------------------------------------------------
@@ -73,6 +104,11 @@ NORMALIZED_COLUMNS: dict[str, str] = {
     "justificacion_modalidad": "TEXT",
     "origen_recursos": "TEXT",
     "orden_entidad": "TEXT",
+    "supervisor_doc": "TEXT",
+    "supervisor_nombre": "TEXT",
+    "ordenador_doc": "TEXT",
+    "ordenador_nombre": "TEXT",
+    "liquidado": "INTEGER",
     "schema_version": "INTEGER",
 }
 
@@ -95,6 +131,7 @@ INDEXES = {
     "idx_prov_key": "proveedor_key",
     "idx_entidad_prov": "nombre_entidad, proveedor_key",
     "idx_entidad_rep": "nombre_entidad, representante_legal_id",
+    "idx_supervisor": "supervisor_doc, nit_entidad",
 }
 
 
@@ -142,6 +179,15 @@ def _sql_nulos(expr: str) -> str:
     return f"(CASE WHEN trim({expr}) = '' OR lower(trim({expr})) IN ({nulos}) THEN NULL ELSE trim({expr}) END)"
 
 
+def _sql_documento(campo: str) -> str:
+    """Equivalente en SQL de clean_documento() para los signos que usa SECOP en los documentos."""
+    expr = f"json_extract(raw_json, '$.{campo}')"
+    limpio = _sql_nulos(expr)
+    for signo in (".", "-", " ", ",", "/", "_"):
+        limpio = f"replace({limpio}, '{signo}', '')"
+    return f"NULLIF({limpio}, '')"
+
+
 # Migraciones que solo agregan columnas que salen directo de raw_json: se hacen con un UPDATE en SQL
 # (segundos) en lugar de re-normalizar cada contrato en Python (minutos con cientos de miles).
 def _migraciones_sql() -> dict[int, str]:
@@ -149,6 +195,15 @@ def _migraciones_sql() -> dict[int, str]:
         # 3 → 4: orden de la entidad (nacional / territorial), usado por R23.
         3: "orden_entidad = " + _sql_nulos(
             "COALESCE(NULLIF(json_extract(raw_json, '$.orden'), ''), json_extract(raw_json, '$.orden_entidad'))"),
+        # 4 → 5: supervisor, ordenador del gasto y liquidación, usados por R25, R26 y las fichas.
+        4: ", ".join((
+            "supervisor_doc = " + _sql_documento("n_mero_de_documento_supervisor"),
+            "supervisor_nombre = " + _sql_nulos("json_extract(raw_json, '$.nombre_supervisor')"),
+            "ordenador_doc = " + _sql_documento("n_mero_de_documento_ordenador_del_gasto"),
+            "ordenador_nombre = " + _sql_nulos("json_extract(raw_json, '$.nombre_ordenador_del_gasto')"),
+            "liquidado = CASE lower(trim(json_extract(raw_json, '$.liquidaci_n'))) "
+            "WHEN 'si' THEN 1 WHEN 'sí' THEN 1 WHEN 'no' THEN 0 END",
+        )),
     }
 
 
@@ -174,7 +229,8 @@ def backfill_normalized(conn: sqlite3.Connection, chunk: int = 5000) -> int:
         except sqlite3.OperationalError:  # SQLite sin funciones JSON: se usa el camino general
             break
         conn.commit()
-        total += cur.rowcount
+        if version + 1 == SCHEMA_VERSION:  # las que vienen de más atrás pasan por varios pasos: se cuentan una vez
+            total += cur.rowcount
     # Camino general: re-normalizar desde raw_json lo que quede.
     while True:
         rows = conn.execute(
@@ -366,6 +422,11 @@ def normalize_record(record: dict[str, Any]) -> dict[str, Any]:
         "justificacion_modalidad": clean_str(_first(record, "justificacion_modalidad_de", "justificacion_modalidad_de_contratacion")),
         "origen_recursos": clean_str(record.get("origen_de_los_recursos")),
         "orden_entidad": clean_str(_first(record, "orden", "orden_entidad")),
+        "supervisor_doc": clean_documento(record.get("n_mero_de_documento_supervisor")),
+        "supervisor_nombre": clean_str(record.get("nombre_supervisor")),
+        "ordenador_doc": clean_documento(record.get("n_mero_de_documento_ordenador_del_gasto")),
+        "ordenador_nombre": clean_str(record.get("nombre_ordenador_del_gasto")),
+        "liquidado": {"si": 1, "sí": 1, "no": 0}.get(str(record.get("liquidaci_n") or "").strip().lower()),
         "schema_version": SCHEMA_VERSION,
     }
 
