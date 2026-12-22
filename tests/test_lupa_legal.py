@@ -133,21 +133,31 @@ def test_ventana_segun_modalidad_y_oferente_unico_legal(tmp_path):
         _rec(2, modalidad_de_contratacion="Mínima cuantía", proceso_de_compra="P2"),
         _rec(3, proceso_de_compra="P3"),
         _rec(4, modalidad_de_contratacion="Contratación directa", proceso_de_compra="P4"),
+        _rec(5, modalidad_de_contratacion="Selección Abreviada de Menor Cuantía", proceso_de_compra="P5"),
+        _rec(6, proceso_de_compra="P6"),
+        _rec(7, modalidad_de_contratacion=None, proceso_de_compra="P7"),
     ]
 
     def procesos(conn):
-        conn.execute("CREATE TABLE procesos (proceso_de_compra TEXT PRIMARY KEY, fecha_publicacion TEXT, fecha_cierre TEXT, numero_oferentes INTEGER)")
-        conn.executemany("INSERT INTO procesos VALUES (?,?,?,?)", [
-            ("P1", "2025-05-01", "2025-05-03", 2),   # mínima cuantía, 2 días: legal (mínimo 1 día hábil)
-            ("P2", "2025-05-01", "2025-05-01", 2),   # mínima cuantía, mismo día
-            ("P3", "2025-05-01", "2025-05-03", 1),   # licitación, 2 días y oferta única
-            ("P4", "2025-05-01", "2025-05-01", 1),   # directa: sin convocatoria
+        conn.execute("CREATE TABLE procesos (proceso_de_compra TEXT PRIMARY KEY, fecha_publicacion TEXT, fecha_cierre TEXT, numero_oferentes INTEGER, primera_publicacion TEXT)")
+        conn.executemany("INSERT INTO procesos VALUES (?,?,?,?,?)", [
+            ("P1", "2025-05-01", "2025-05-03", 2, "2025-05-01"),   # mínima cuantía, 2 días: legal (mínimo 1 día hábil)
+            ("P2", "2025-05-01", "2025-05-01", 2, None),           # mínima cuantía, mismo día (solo tiene una fase)
+            ("P3", "2025-05-01", "2025-05-03", 1, "2025-05-01"),   # licitación, 2 días y oferta única
+            ("P4", "2025-05-01", "2025-05-01", 1, "2025-05-01"),   # directa: sin convocatoria
+            ("P5", "2025-05-19", "2025-05-20", 1, "2025-05-07"),   # la última fase duró 1 día, pero llevaba 13 publicado
+            ("P6", "2025-05-01", "2025-05-02", 1, None),           # no se sabe cuándo se publicó por primera vez: no se afirma nada
+            ("P7", "2025-05-01", "2025-05-01", 1, "2025-05-01"),   # SECOP no dice la modalidad: tampoco
         ])
 
     a = _escanear(tmp_path, recs, procesos)
     assert "R15_VENTANA_LICITACION_CORTA" not in a.get("T-1", {})
     assert a["T-2"]["R15_VENTANA_LICITACION_CORTA"][0] == "alta"
     assert a["T-3"]["R15_VENTANA_LICITACION_CORTA"][0] == "alta"
+    assert "2025-05-01" in a["T-3"]["R15_VENTANA_LICITACION_CORTA"][1] and "2 día(s)" in a["T-3"]["R15_VENTANA_LICITACION_CORTA"][1]
+    assert not {"R15_VENTANA_LICITACION_CORTA", "R15_OFERENTE_UNICO"} & set(a.get("T-7", {}))
+    for i in (5, 6):
+        assert "R15_VENTANA_LICITACION_CORTA" not in a[f"T-{i}"] and "R15_OFERENTE_UNICO" in a[f"T-{i}"]
     assert a["T-3"]["R15_OFERENTE_UNICO"][0] == "media" and "permite" in a["T-3"]["R15_OFERENTE_UNICO"][1]
     assert not a.get("T-4", {}).get("R15_VENTANA_LICITACION_CORTA") and not a.get("T-4", {}).get("R15_OFERENTE_UNICO")
 
@@ -301,8 +311,8 @@ def test_ingesta_procesos_solo_de_los_contratos_locales(tmp_path, monkeypatch):
     assert [len(p) for p in pedidos] == [2, 2, 1]  # lotes de LOTE_IDS identificadores, sin el dataset completo
     assert not {"CO1.BDOS.8", "CO1.BDOS.9"} & {i for p in pedidos for i in p}
     conn = db.connect(path)
-    assert tuple(conn.execute("SELECT fecha_cierre, numero_oferentes FROM procesos WHERE proceso_de_compra='CO1.BDOS.1'"
-                              ).fetchone()) == ("2025-04-10", 3)
+    assert tuple(conn.execute("SELECT fecha_cierre, numero_oferentes, fecha_publicacion, primera_publicacion FROM procesos "
+                              "WHERE proceso_de_compra='CO1.BDOS.1'").fetchone()) == ("2025-04-10", 3, "2025-04-01", "2025-01-01")
     conn.close()
 
     # Al volver a ejecutarlo solo pide lo que falta; con refrescar vuelve a pedir todo.
@@ -368,18 +378,24 @@ def _datos_expediente():
 def test_linea_de_tiempo_y_senales():
     x = expediente.analizar(_datos_expediente(), "CO1.PCCNTR.1", hoy=date(2026, 12, 7))
     eventos = [(e["evento"], e["fecha"], e["dias_desde_anterior"]) for e in x["linea_tiempo"]]
-    assert eventos[:5] == [("Proceso publicado", "2026-08-01", None), ("Cierre de ofertas", "2026-08-03", 2),
+    assert eventos[:5] == [("Proceso publicado", "2026-07-01", None), ("Cierre de ofertas", "2026-08-03", 33),
                            ("Adjudicado", "2026-08-11", 8), ("Firma", "2026-08-13", 2), ("Inicio", "2026-08-14", 1)]
     assert x["linea_tiempo"][-1]["evento"] == "Fin previsto" and x["linea_tiempo"][-1]["futuro"] is True
     claves = {s["clave"]: s for s in x["senales"]}
-    assert {"SIN_SUPERVISOR", "SIN_GARANTIA", "ENTREGAS_RETRASADAS", "POCAS_VISUALIZACIONES", "VENTANA_CORTA",
+    assert {"SIN_SUPERVISOR", "SIN_GARANTIA", "ENTREGAS_RETRASADAS", "POCAS_VISUALIZACIONES",
             "OFERENTE_UNICO", "DEPENDENCIA_PROVEEDOR"} <= set(claves)
     assert claves["SIN_GARANTIA"]["severidad"] == "media" and "obligatoria" in claves["SIN_GARANTIA"]["detalle"]
     assert claves["ENTREGAS_RETRASADAS"]["detalle"].startswith("2 de 3")
     assert claves["DEPENDENCIA_PROVEEDOR"]["severidad"] == "info" and "90%" in claves["DEPENDENCIA_PROVEEDOR"]["detalle"]
     assert all(s["normas"] for s in x["senales"] if s["severidad"] != "info")
+    # Llevaba un mes publicado: no se dice que dieron pocos días aunque la última fase durara dos.
+    assert "VENTANA_CORTA" not in claves
+    una_fase = _datos_expediente()
+    una_fase["procesos"].pop(0)
+    z = {s["clave"]: s for s in expediente.analizar(una_fase, "CO1.PCCNTR.1", hoy=date(2026, 12, 7))["senales"]}
+    assert "primera publicación (2026-08-01)" in z["VENTANA_CORTA"]["detalle"]
     # Si la base local ya tiene la alerta R15, el expediente no la repite
-    y = expediente.analizar(_datos_expediente(), "CO1.PCCNTR.1", hoy=date(2026, 12, 7),
+    y = expediente.analizar(una_fase, "CO1.PCCNTR.1", hoy=date(2026, 12, 7),
                             alertas_locales={"R15_OFERENTE_UNICO", "R15_VENTANA_LICITACION_CORTA"})
     assert not {"OFERENTE_UNICO", "VENTANA_CORTA"} & {s["clave"] for s in y["senales"]}
 

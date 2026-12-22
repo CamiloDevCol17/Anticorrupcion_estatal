@@ -112,7 +112,7 @@ RULES: dict[str, dict[str, Any]] = {
     },
     "R15_VENTANA_LICITACION_CORTA": {
         "nombre": "Ventana de licitación corta",
-        "descripcion": "Tres días o menos entre la publicación y el cierre del proceso (en mínima cuantía, cierre el mismo día).",
+        "descripcion": "Tres días o menos entre la primera publicación del proceso y el cierre de ofertas (en mínima cuantía, cierre el mismo día).",
         "requiere": "procesos",
     },
     "R15_OFERENTE_UNICO": {
@@ -903,17 +903,23 @@ class IrregularityEngine:
         if not self._table_exists(conn, "procesos"):
             return []
         out = []
+        # SECOP II publica una fila por fase. Los días se cuentan desde la primera (el borrador del pliego también avisa a los
+        # interesados): contar solo la última fase daba «1 día» en procesos que llevaban dos semanas publicados.
+        primera = "p.primera_publicacion" if self._columna(conn, "procesos", "primera_publicacion") else "NULL"
         for r in self._stream(
             conn,
-            """SELECT c.id_contrato, c.valor_del_contrato, c.modalidad_de_contratacion,
-                      p.fecha_publicacion, p.fecha_cierre, p.numero_oferentes
+            f"""SELECT c.id_contrato, c.valor_del_contrato, c.modalidad_de_contratacion,
+                      p.fecha_publicacion, p.fecha_cierre, p.numero_oferentes, {primera} AS primera
                FROM contratos c JOIN procesos p ON c.proceso_de_compra = p.proceso_de_compra""",
         ):
             modalidad = r["modalidad_de_contratacion"]
             if sin_convocatoria(modalidad):
                 continue  # sin convocatoria pública no hay ventana ni oferentes que medir
+            if (modalidad or "").strip().lower() in ("", "no definido"):
+                continue  # sin la modalidad no se sabe qué plazo exigía la ley ni si era un proceso competitivo
             minima = _is_in(modalidad, MINIMA)
-            dp, dc = _d(r["fecha_publicacion"]), _d(r["fecha_cierre"])
+            # Sin la primera publicación (datos de una versión anterior) solo se puede afirmar en mínima cuantía, que tiene una fase.
+            dp, dc = _d(r["primera"] or (r["fecha_publicacion"] if minima else None)), _d(r["fecha_cierre"])
             if dp and dc and dc >= dp:
                 dias = (dc - dp).days
                 if dias < 1:
@@ -921,7 +927,7 @@ class IrregularityEngine:
                                            "El proceso se publicó y cerró el mismo día: casi imposible competir."))
                 elif dias <= 3 and not minima:
                     # En mínima cuantía la invitación puede durar un día hábil (Decreto 1082, art. 2.2.1.2.1.5.2 num. 3).
-                    out.append(self._alert(r[0], "R15_VENTANA_LICITACION_CORTA", "alta", 20, f"Solo {dias} día(s) para presentar ofertas."))
+                    out.append(self._alert(r[0], "R15_VENTANA_LICITACION_CORTA", "alta", 20, f"Solo {dias} día(s) entre la primera publicación del proceso ({dp.isoformat()}) y el cierre de ofertas ({dc.isoformat()})."))
             if r["numero_oferentes"] == 1 and (r["valor_del_contrato"] or 0) > 10000000:
                 out.append(self._alert(r[0], "R15_OFERENTE_UNICO", "media", 10,
                                        f"Un solo oferente en proceso competitivo de {_money(r['valor_del_contrato'])} (la ley lo permite; indica poca competencia)."))
