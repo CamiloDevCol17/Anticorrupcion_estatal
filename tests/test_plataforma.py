@@ -198,20 +198,23 @@ def con_abiertos(client):
     conn = db.connect(client.ruta_db)
     lejos = (abiertos.ahora_colombia() + timedelta(days=60)).strftime("%Y-%m-%dT17:00:00.000")
     crudos = [_crudo(1), _crudo(2, estado_del_procedimiento="Cancelado"), _crudo(3, descripci_n_del_procedimiento="Apoyo", nombre_del_procedimiento="Apoyo"),
-              _crudo(4, referencia_del_proceso="LP-1", fecha_de_publicacion_del="2020-01-01T00:00:00.000"),  # fase anterior del proceso 1
-              _crudo(5, fecha_de_recepcion_de=lejos)]
-    r = abiertos.actualizar(conn, abrir=lambda url: crudos)
+              _crudo(4, referencia_del_proceso="LP-1", fecha_de_publicacion_del="2020-01-01T00:00:00.000"),  # fase vieja con la misma referencia
+              _crudo(5, fecha_de_recepcion_de=lejos), _crudo(6, id_del_portafolio="CO1.BDOS.6"), _crudo(7, id_del_portafolio="CO1.BDOS.7")]
+    # El borrador del 6 ya cerró: no viene entre los abiertos, solo al preguntar por su portafolio.
+    fases = [_crudo(60, id_del_portafolio="CO1.BDOS.6", fecha_de_publicacion_del="2026-01-05T00:00:00.000"), crudos[-1]]
+    r = abiertos.actualizar(conn, abrir=lambda url: fases if "id_del_portafolio" in url else crudos)
     yield conn, r
     conn.close()
 
 
 def test_abiertos_senales_y_observacion(client, con_abiertos):
     _, r = con_abiertos
-    assert r["total"] == 3  # sin el cancelado ni la fase vieja
+    assert r["total"] == 5  # sin el cancelado ni la fase vieja
     lista = client.get("/api/abiertos").json()
     por_id = {p["id_proceso"]: p for p in lista["resultados"]}
     codigos = lambda i: {s["codigo"] for s in por_id[f"CO1.REQ.{i}"]["senales"]}  # noqa: E731
     assert "PLAZO_CORTO" in codigos(1) and "OBJETO_VAGO" in codigos(3) and "PLAZO_CORTO" not in codigos(5)
+    assert "PLAZO_CORTO" not in codigos(6) and "PLAZO_CORTO" in codigos(7)  # el 6 llevaba meses publicado
     assert por_id["CO1.REQ.1"]["nombre"] == "Pavimentación de vías"
     o = client.post("/api/abiertos/CO1.REQ.3/observacion", json={"peticionario": PET}).json()
     assert "Ana Prueba" in o["texto"] and "Ley 80 de 1993" in o["texto"]
@@ -227,7 +230,7 @@ def test_abiertos_si_falla_la_red_no_se_pierde_lo_guardado(con_abiertos):
         raise TimeoutError("lento")
     with pytest.raises(ConnectionError):
         abiertos.actualizar(conn, abrir=sin_red)
-    assert conn.execute("SELECT COUNT(*) FROM procesos_abiertos").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM procesos_abiertos").fetchone()[0] == 5
 
 
 def test_plazo_del_borrador():
@@ -346,3 +349,18 @@ def test_pagina_completa_y_sin_dependencias_externas(client):
     todo = html + "".join(js.values())
     for i in set(re.findall(r'getElementById\("([\w-]+)"\)', "".join(js.values()))):
         assert re.search(rf'id=\\?["\']{re.escape(i)}["\']', todo), f"falta #{i}"
+
+
+def test_abiertos_sin_la_primera_publicacion_no_acusa(tmp_path):
+    conn = db.connect(tmp_path / "ab.db")
+    db.init_schema(conn)
+    abiertos.init_tables(conn)
+
+    def abrir(url):
+        if "id_del_portafolio" in url:
+            raise OSError("sin red")
+        return [_crudo(1, id_del_portafolio="CO1.BDOS.1")]
+
+    assert abiertos.actualizar(conn, abrir=abrir)["total"] == 1
+    assert "PLAZO_CORTO" not in conn.execute("SELECT senales FROM procesos_abiertos").fetchone()[0]
+    conn.close()

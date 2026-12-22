@@ -239,7 +239,7 @@ LEGAL: dict[str, dict[str, Any]] = {
     },
     "R15_VENTANA_LICITACION_CORTA": {
         "solidez": "media",
-        "explicacion": "El proceso estuvo abierto muy pocos días para recibir ofertas, lo que limita la competencia. "
+        "explicacion": "Entre la primera publicación del proceso y el cierre de ofertas pasaron muy pocos días, lo que limita la competencia. "
                        "Los plazos mínimos dependen de la modalidad: en mínima cuantía la invitación puede durar desde "
                        "un día hábil, por eso allí solo se alerta si se abrió y cerró el mismo día.",
         "normas": [

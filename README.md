@@ -551,7 +551,7 @@ O accede a la documentación interactiva: **http://127.0.0.1:8001/docs**
 | R12 | Mucha plata en muy poco tiempo | Crítica / Alta / Baja | Más de $100 millones en menos de 30 días (o más de $50 millones en menos de 15). |
 | R13 | El contratista es de otra región | Baja | La dirección del representante legal nombra expresamente otra región. Es legal; solo suma contexto. |
 | R14 | La empresa es recién creada | Alta / Media | Empresa matriculada menos de 12 meses antes del contrato. *(necesita RUES)* |
-| R15 | Dieron muy pocos días para presentar ofertas | Crítica / Alta | Tres días o menos entre la publicación y el cierre del proceso (en mínima cuantía, cierre el mismo día). *(necesita los procesos)* |
+| R15 | Dieron muy pocos días para presentar ofertas | Crítica / Alta | Tres días o menos entre la primera publicación del proceso y el cierre de ofertas (en mínima cuantía, cierre el mismo día). *(necesita los procesos)* |
 | R15 | Solo se presentó un competidor | Media | Un solo oferente en un proceso competitivo (permitido por la ley; indicio de poca competencia). *(necesita los procesos)* |
 | R16 | Pagaron más de lo que vale el contrato | Crítica | El valor pagado supera el valor del contrato. |
 | R17 | Empresas distintas con el mismo representante | Media | Proveedores distintos con el mismo representante legal contratando con la misma entidad. |

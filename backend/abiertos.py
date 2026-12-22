@@ -18,6 +18,7 @@ Las señales combinan el proceso con la historia de esa entidad en la base local
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
@@ -28,6 +29,8 @@ from casos import festivos_colombia, sumar_dias_habiles
 from comparador import _palabras
 from docgen import Doc, _firma, _pet, fecha_larga
 from irregularity_engine import _d, _money, objeto_vago, sin_convocatoria
+
+log = logging.getLogger("vigia.abiertos")
 
 API = "https://www.datos.gov.co/resource/p6dx-8zbt.json"
 HORAS_VIGENCIA = 12
@@ -207,7 +210,7 @@ def senales(p: dict[str, Any], h: dict[str, Any] | None) -> tuple[list[dict[str,
     out: list[dict[str, Any]] = []
     cuantia = p["cuantia"] or 0
     modalidad = db.normalize_text(p["modalidad"])
-    pub, cierre = _d(p["fecha_publicacion"]), _d(p["fecha_cierre"])
+    pub, cierre = _d(p.get("primera_publicacion") or p["fecha_publicacion"]), _d(p["fecha_cierre"])
     borrador = db.normalize_text(p["fase"]) == FASE_BORRADOR
     minima = modalidad.startswith("minima")
 
@@ -216,7 +219,7 @@ def senales(p: dict[str, Any], h: dict[str, Any] | None) -> tuple[list[dict[str,
         corto = habiles <= 1 if minima else habiles <= 8 if modalidad.startswith("licitacion") else habiles <= 3
         if corto:
             out.append(_s("PLAZO_CORTO", 20, "Muy poco tiempo para ofertar",
-                          f"Entre la publicación ({pub.isoformat()}) y el cierre ({cierre.isoformat()}) hay {habiles} día(s) hábil(es).",
+                          f"Entre la primera publicación ({pub.isoformat()}) y el cierre ({cierre.isoformat()}) hay {habiles} día(s) hábil(es).",
                           "¿Por qué se fijó un plazo tan corto para presentar ofertas y qué estudio muestra que alcanza para competir?", "pliegos"))
     if cierre and not _es_habil(cierre):
         out.append(_s("CIERRE_NO_HABIL", 12, "Cierra en un día no hábil",
@@ -282,10 +285,38 @@ def senales(p: dict[str, Any], h: dict[str, Any] | None) -> tuple[list[dict[str,
 # Actualización y consulta
 # ---------------------------------------------------------------------------
 
-def recalcular(conn: sqlite3.Connection, filas: list[dict[str, Any]]) -> None:
+def _primeras_publicaciones(crudos: list[dict[str, Any]], filas: list[dict[str, Any]], abrir: Callable[[str], list] | None) -> None:
+    """Anota en cada proceso cuándo se publicó por primera vez. SECOP II tiene una fila por fase y las fases ya cerradas no
+    vienen en la descarga de los abiertos: se piden solo las de los procesos que parecen haber dado poco tiempo."""
+    from ingest_procesos import LOTE_IDS, fetch_por_ids
+    portafolio = {r.get("id_del_proceso"): r.get("id_del_portafolio") for r in crudos}
+    primera: dict[str, str] = {}
+
+    def anotar(registros: list[dict[str, Any]]) -> None:
+        for r in registros:
+            k, f = r.get("id_del_portafolio"), db.to_date(r.get("fecha_de_publicacion_del"))
+            if k and f:
+                primera[k] = min(primera.get(k, f), f)
+
+    def poner() -> None:
+        for f in filas:
+            f["primera_publicacion"] = primera.get(portafolio.get(f["id_proceso"]) or "") or f["fecha_publicacion"]
+
+    anotar(crudos)
+    poner()
+    dudosos = sorted({portafolio[f["id_proceso"]] for f in filas if portafolio.get(f["id_proceso"])
+                      and any(s["codigo"] == "PLAZO_CORTO" for s in senales(f, None)[0])})
+    for i in range(0, len(dudosos), LOTE_IDS):
+        anotar(fetch_por_ids(dudosos[i:i + LOTE_IDS], abrir))
+    poner()
+
+
+def recalcular(conn: sqlite3.Connection, filas: list[dict[str, Any]], sin_plazo: bool = False) -> None:
     historia = _historia(conn, {f["nit_entidad"] for f in filas if f["nit_entidad"]})
     for f in filas:
         lista, anterior = senales(f, historia.get(f["nit_entidad"] or ""))
+        if sin_plazo:  # sin la fecha de la primera publicación no se puede afirmar que dieron poco tiempo
+            lista = [s for s in lista if s["codigo"] != "PLAZO_CORTO"]
         f["puntaje"] = min(100, sum(s["puntos"] for s in lista))
         f["senales"] = json.dumps(lista, ensure_ascii=False)
         f["anterior"] = json.dumps(anterior, ensure_ascii=False) if anterior else None
@@ -307,7 +338,15 @@ def actualizar(conn: sqlite3.Connection, abrir: Callable[[str], list] | None = N
         if otra is None or (f["fecha_publicacion"] or "", f["id_proceso"]) > (otra["fecha_publicacion"] or "", otra["id_proceso"]):
             filas[clave] = f
     lista = list({f["id_proceso"]: f for f in filas.values()}.values())
-    recalcular(conn, lista)
+    try:
+        _primeras_publicaciones(crudos, lista, abrir)
+        sin_primera = False
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudo saber cuándo se publicaron por primera vez los procesos abiertos: %s", exc)
+        sin_primera = True
+    recalcular(conn, lista, sin_plazo=sin_primera)
+    for f in lista:
+        f.pop("primera_publicacion", None)
     ahora = ahora_colombia().isoformat(timespec="seconds")
     antes = {r[0]: r[1] for r in conn.execute("SELECT id_proceso, primera_vez FROM procesos_abiertos")}
     nuevos = 0

@@ -161,6 +161,8 @@ def analizar(datos: dict[str, Any], id_contrato: str, hoy: date | None = None,
     alertas_locales = alertas_locales or set()
     c = datos.get("contrato") or {}
     p = _proceso(datos.get("procesos"), id_contrato) or {}
+    # Cada fase del proceso (borrador, manifestación de interés, ofertas) es una fila: se publicó en la fecha más antigua.
+    publicado = min((str(x["fecha_de_publicacion_del"]) for x in datos.get("procesos") or [] if x.get("fecha_de_publicacion_del")), default=None)
     modalidad = str(c.get("modalidad_de_contratacion") or p.get("modalidad_de_contratacion") or "")
     mod_l = modalidad.lower()
     competitiva = any(k in mod_l for k in COMPETITIVAS)
@@ -179,7 +181,7 @@ def analizar(datos: dict[str, Any], id_contrato: str, hoy: date | None = None,
         if d:
             eventos.append({"fecha": d.isoformat(), "evento": evento, "detalle": detalle, "alerta": alerta})
 
-    ev(p.get("fecha_de_publicacion_del"), "Proceso publicado",
+    ev(publicado, "Proceso publicado",
        f"{p.get('visualizaciones_del')} visualizaciones" if p.get("visualizaciones_del") not in (None, "") else "")
     if competitiva or minima:
         ev(p.get("fecha_de_recepcion_de"), "Cierre de ofertas",
@@ -261,13 +263,13 @@ def analizar(datos: dict[str, Any], id_contrato: str, hoy: date | None = None,
             senal("POCAS_VISUALIZACIONES", "baja",
                   "Nadie vio el proceso publicado en SECOP II." if vis_n == 0 else f"El proceso solo tuvo {vis_n} visualizaciones en SECOP II.")
         if "R15_VENTANA_LICITACION_CORTA" not in alertas_locales:
-            dp, dc = _d(p.get("fecha_de_publicacion_del")), _d(p.get("fecha_de_recepcion_de"))
+            dp, dc = _d(publicado), _d(p.get("fecha_de_recepcion_de"))
             if dp and dc and dc >= dp:
                 dias = (dc - dp).days
                 if dias < 1:
                     senal("VENTANA_CORTA", "media", "El proceso se publicó y cerró el mismo día.")
                 elif dias <= 3 and not minima:
-                    senal("VENTANA_CORTA", "media", f"Solo {dias} día(s) entre la publicación ({dp}) y el cierre de ofertas ({dc}).")
+                    senal("VENTANA_CORTA", "media", f"Solo {dias} día(s) entre la primera publicación ({dp}) y el cierre de ofertas ({dc}).")
         if "R15_OFERENTE_UNICO" not in alertas_locales and str(p.get("proveedores_unicos_con")) == "1" and valor > 10_000_000:
             senal("OFERENTE_UNICO", "baja", f"Solo un proveedor presentó oferta en un proceso de {modalidad} por {_money(valor)}.")
 

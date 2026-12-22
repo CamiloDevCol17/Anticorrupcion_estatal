@@ -56,7 +56,7 @@ FIELD_MAP = {
     'modalidad_de_contratacion': 'modalidad',
     'estado_del_procedimiento': 'estado_proceso',
     'precio_base': 'cuantia',
-    'fecha_de_publicacion_del': 'fecha_publicacion',  # publicación de la fase que recibe ofertas
+    'fecha_de_publicacion_del': 'fecha_publicacion',  # publicación de esa fase; «primera_publicacion» guarda la más antigua de todas
     'fecha_de_recepcion_de': 'fecha_cierre',          # fecha límite de recepción de ofertas
     'proveedores_unicos_con': 'numero_oferentes',     # proveedores únicos con respuesta
     'visualizaciones_del': 'visualizaciones',
@@ -67,7 +67,7 @@ FIELD_MAP = {
     'id_del_proceso': 'codigo_proceso',
 }
 EXTRA_COLUMNS = {"visualizaciones": "INTEGER", "fecha_adjudicacion": "TEXT", "adjudicado": "INTEGER",
-                 "valor_adjudicado": "REAL"}
+                 "valor_adjudicado": "REAL", "primera_publicacion": "TEXT"}
 
 # ---------------------------------------------------------------------------
 # DB Setup
@@ -184,6 +184,7 @@ def parse_record(rec: dict) -> dict | None:
         for df in ('fecha_publicacion', 'fecha_cierre', 'fecha_adjudicacion'):
             if row[df] and 'T' in str(row[df]):
                 row[df] = str(row[df]).split('T')[0]
+        row['primera_publicacion'] = row['fecha_publicacion'] or ''
 
         def entero(*claves):
             for k in claves:
@@ -277,8 +278,9 @@ def ingest(limit_total=None, resume=False):
 
 
 def guardar(rows: list) -> None:
-    """Inserta o actualiza procesos. Un portafolio tiene una fila por fase: se conserva la
-    fase adjudicada (o la última que llegue si ninguna lo está)."""
+    """Inserta o actualiza procesos. Un portafolio tiene una fila por fase (borrador, manifestación de interés,
+    ofertas): se conserva la adjudicada (o la última que llegue si ninguna lo está) y, aparte, la fecha en que se
+    publicó por primera vez. Sin ella, R15 contaba solo los días de la última fase."""
     if not rows:
         return
     with get_connection() as conn:
@@ -287,12 +289,12 @@ def guardar(rows: list) -> None:
                 (proceso_de_compra, nombre_entidad, departamento, municipio,
                  modalidad, estado_proceso, cuantia, fecha_publicacion,
                  fecha_cierre, numero_oferentes, tipo_contrato, codigo_proceso,
-                 visualizaciones, fecha_adjudicacion, adjudicado, valor_adjudicado)
+                 visualizaciones, fecha_adjudicacion, adjudicado, valor_adjudicado, primera_publicacion)
             VALUES
                 (:proceso_de_compra, :nombre_entidad, :departamento, :municipio,
                  :modalidad, :estado_proceso, :cuantia, :fecha_publicacion,
                  :fecha_cierre, :numero_oferentes, :tipo_contrato, :codigo_proceso,
-                 :visualizaciones, :fecha_adjudicacion, :adjudicado, :valor_adjudicado)
+                 :visualizaciones, :fecha_adjudicacion, :adjudicado, :valor_adjudicado, :primera_publicacion)
             ON CONFLICT(proceso_de_compra) DO UPDATE SET
                 nombre_entidad=excluded.nombre_entidad, departamento=excluded.departamento,
                 municipio=excluded.municipio, modalidad=excluded.modalidad,
@@ -308,13 +310,16 @@ def guardar(rows: list) -> None:
         # «sin dato» de valor adjudicado, o se volvería a pedir en cada actualización.
         conn.executemany("""UPDATE procesos SET valor_adjudicado = :valor_adjudicado
             WHERE proceso_de_compra = :proceso_de_compra AND valor_adjudicado IS NULL""", rows)
+        conn.executemany("""UPDATE procesos SET primera_publicacion = :primera_publicacion
+            WHERE proceso_de_compra = :proceso_de_compra AND (primera_publicacion IS NULL OR primera_publicacion = ''
+                  OR (:primera_publicacion != '' AND primera_publicacion > :primera_publicacion))""", rows)
         conn.commit()
 
 
 def pendientes(refrescar: bool = False) -> list:
     """Procesos con convocatoria pública de los contratos locales que faltan (o que se bajaron con
-    una versión vieja, sin 'adjudicado' o sin 'valor_adjudicado'). Con refrescar=True, todos los de esos contratos."""
-    filtro = "" if refrescar else "AND (p.proceso_de_compra IS NULL OR p.adjudicado IS NULL OR p.valor_adjudicado IS NULL)"
+    una versión vieja, sin 'adjudicado', 'valor_adjudicado' o 'primera_publicacion'). Con refrescar=True, todos los de esos contratos."""
+    filtro = "" if refrescar else "AND (p.proceso_de_compra IS NULL OR p.adjudicado IS NULL OR p.valor_adjudicado IS NULL OR p.primera_publicacion IS NULL)"
     ids = set()
     with get_connection() as conn:
         for proceso, modalidad in conn.execute(f"""
