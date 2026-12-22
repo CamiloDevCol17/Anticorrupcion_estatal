@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css?v=12" />
+<link rel="stylesheet" href="styles.css?v=13" />
 </head>
 <body>
 <a class="saltar" href="#contenido">Saltar al contenido</a>
@@ -27,6 +27,7 @@
       <button type="button" class="conexion" id="db-status" data-ir="estado" title="Ver el estado de Vigía y hacer una copia de respaldo">
         <span class="dot" aria-hidden="true"></span><span id="db-status-text">Conectando…</span>
       </button>
+      <button type="button" class="conexion conexion--cuenta" id="btn-cuenta" data-ir="cuenta" title="Ingreso del equipo de Vigía">Entrar</button>
       <button id="f-scan" data-solo-local class="btn btn--primary" type="button" title="Trae de SECOP II los contratos nuevos y los que cambiaron, y los revisa">Actualizar datos</button>
     </div>
   </div>
@@ -40,6 +41,7 @@
     <button type="button" role="tab" class="nav__tab nav__tab--sec" data-solo-local data-ir="lote">Revisar muchos <span class="nav__badge" id="badge-lote"></span></button>
     <button type="button" role="tab" class="nav__tab nav__tab--sec" data-ir="estadisticas">Estadísticas</button>
     <button type="button" role="tab" class="nav__tab nav__tab--sec" data-solo-publico data-ir="acerca">Acerca de</button>
+    <button type="button" role="tab" class="nav__tab nav__tab--sec" id="tab-admin" data-ir="admin" hidden>Administración</button>
   </nav>
 </header>
 
@@ -380,6 +382,17 @@
     </div>
   </section>
 
+  <!-- ===================== INGRESO DEL EQUIPO Y ADMINISTRACIÓN ===================== -->
+  <section data-vista="cuenta" hidden>
+    <header class="titulo"><div><h1 id="cuenta-titulo">Ingreso del equipo</h1><p id="cuenta-sub"></p></div></header>
+    <div id="cuenta-cuerpo"></div>
+  </section>
+  <section data-vista="admin" hidden>
+    <header class="titulo"><div><h1>Administración</h1></div></header>
+    <div class="tabs" role="tablist" id="admin-tabs"></div>
+    <div id="admin-cuerpo" class="admin-cuerpo"></div>
+  </section>
+
   <!-- ===================== ACERCA DE (solo en internet) ===================== -->
   <section data-vista="acerca" hidden>
     <header class="titulo"><div><h1>Acerca de Vigía</h1><p>Una herramienta ciudadana y gratuita, hecha con datos abiertos y con su código a la vista. No es una página oficial del Estado.</p></div></header>
@@ -398,7 +411,8 @@
       <article class="tarjeta">
         <h2>Tu privacidad</h2>
         <ul>
-          <li>No hay cuentas ni publicidad, y Vigía no guarda lo que buscas.</li>
+          <li>No necesitas cuenta, no hay publicidad y Vigía no guarda lo que buscas. Las cuentas son solo para el equipo que administra la página.</li>
+          <li>Para saber cuánta gente la usa, tu navegador envía cada 45 segundos un número al azar que cambia cada día y la sección que tienes abierta. No dice quién eres.</li>
           <li>Lo que vigilas, tus radicados y tus datos para firmar quedan en este navegador. Se envían a Vigía solo para responderte o escribir tu carta, y no se guardan. Si borras los datos del navegador, se pierden.</li>
           <li>La empresa donde está alojada la página (Render) puede registrar datos técnicos de la conexión, como la dirección IP. Las letras de la página vienen de Google Fonts.</li>
           <li>Para que nadie las use mal, aquí no se muestran cédulas ni direcciones de personas.</li>
@@ -434,14 +448,15 @@
 </div>
 <div class="globo" id="globo" role="status" hidden></div>
 
-<script src="publico.js?v=12"></script>
-<script src="contrato.js?v=12"></script>
-<script src="vistas.js?v=12"></script>
-<script src="apps.js?v=12"></script>
+<script src="publico.js?v=13"></script>
+<script src="cuenta.js?v=13"></script>
+<script src="contrato.js?v=13"></script>
+<script src="vistas.js?v=13"></script>
+<script src="apps.js?v=13"></script>
 <script>
   // Si el navegador sigue usando un archivo viejo (caché), se avisa en vez de quedarse «Cargando…».
   setTimeout(function () {
-    if (window.VIGIA_JS_VERSION !== "12") document.getElementById("version-banner").hidden = false;
+    if (window.VIGIA_JS_VERSION !== "13") document.getElementById("version-banner").hidden = false;
   }, 3000);
 </script>
 </body>

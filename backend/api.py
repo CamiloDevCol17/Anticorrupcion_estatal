@@ -50,7 +50,8 @@ config_local.cargar()  # claves guardadas en .env (antes de leer la configuraci�
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
-from fastapi.responses import FileResponse, Response  # noqa: E402
+from fastapi.concurrency import run_in_threadpool  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, Response  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from pydantic import BaseModel  # noqa: E402
@@ -60,6 +61,7 @@ import al_dia  # noqa: E402
 import capturas  # noqa: E402
 import casos  # noqa: E402
 import comparador  # noqa: E402
+import cuentas  # noqa: E402
 import db  # noqa: E402
 import denuncia  # noqa: E402
 import docgen  # noqa: E402
@@ -1690,6 +1692,34 @@ def enrichment_status() -> dict[str, Any]:
         else:
             status["procesos"] = {"ingested": 0, "with_dates": 0, "joinable_with_contracts": 0}
     return status
+
+
+# ---------------------------------------------------------------------------
+# Ingreso, administración y personas en línea (en internet lo atiende publico.Puerta con las mismas reglas)
+# ---------------------------------------------------------------------------
+
+if not publico.ACTIVO:
+    equipo = cuentas.abrir(DB_PATH, publico=False)
+
+    async def _de_cuentas(request: Request) -> Response:
+        crudo = await request.body()
+        try:
+            if len(crudo) > cuentas.MAX_CUERPO:
+                raise cuentas.Error(413, "Lo que enviaste es demasiado grande.")
+            pedido = cuentas.Pedido(cuentas.leer_cuerpo(crudo), cuentas.leer_galleta(request.headers.get("cookie", "")), request.client.host if request.client else "",
+                                    request.url.scheme == "https", request.headers.get("user-agent", ""), local=_es_local(request))
+        except cuentas.Error as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=exc.codigo)
+        if request.url.path == "/api/presencia":
+            await run_in_threadpool(equipo.senal, pedido)
+            return JSONResponse({})
+        codigo, datos, galleta = await run_in_threadpool(equipo.atender, request.method, request.url.path, pedido)
+        return JSONResponse(datos, status_code=codigo, headers={"Cache-Control": "no-store", **({"Set-Cookie": galleta} if galleta else {})})
+
+    app.add_api_route("/api/presencia", _de_cuentas, methods=["POST"], include_in_schema=False)
+    app.add_api_route("/api/cuenta", _de_cuentas, methods=["GET"], include_in_schema=False)
+    for _raiz in ("/api/cuenta/{resto:path}", "/api/admin/{resto:path}"):
+        app.add_api_route(_raiz, _de_cuentas, methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
 
 
 # ---------------------------------------------------------------------------

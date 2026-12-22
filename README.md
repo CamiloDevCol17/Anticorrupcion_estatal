@@ -72,8 +72,8 @@ Los documentos y plazos son una guía, no asesoría jurídica. La personería, l
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/CamiloDevCol17/Anticorrupcion_estatal)
 
-1. **Prepara los datos.** En GitHub, pestaña **Actions** → **Datos públicos** → **Run workflow**. Tarda cerca de un cuarto de hora. También corre solo cada madrugada y cuando cambia el programa en `main`.
-2. **Publica la página.** Presiona el botón de arriba, entra a Render con tu cuenta de GitHub y presiona **Apply**. `render.yaml` ya trae toda la configuración.
+1. **Prepara los datos.** En GitHub, pestaña **Actions** → **Datos públicos** → **Run workflow**. Tarda unos 20 minutos. También corre solo cada madrugada y cuando cambia el programa en `main`.
+2. **Publica la página.** Presiona el botón de arriba y entra a Render con tu cuenta de GitHub. Te pide un solo dato, `VIGIA_ADMIN_CLAVE`: escribe ahí la clave que quieres para el usuario `admin`. Después presiona **Apply**. `render.yaml` ya trae lo demás.
 3. Abre la dirección que te da Render. Si todavía dice que está preparando los datos, espera un minuto: sigue sola.
 
 **Cómo funciona.** Descargar y analizar más de un millón de contratos no cabe en un servidor pequeño. Por eso lo hace GitHub (`backend/publicar.py`, `.github/workflows/datos.yml`) y deja el resultado en la publicación [`datos-publicos`](https://github.com/CamiloDevCol17/Anticorrupcion_estatal/releases/tag/datos-publicos). El servidor descarga esa base, comprueba que llegó completa y revisa cada media hora si hay una nueva. Si una descarga falla, sigue con la anterior.
@@ -82,7 +82,8 @@ Los documentos y plazos son una guía, no asesoría jurídica. La personería, l
 
 **Privacidad.**
 - Antes de publicar se quitan las cédulas, las direcciones de personas y los datos bancarios, y una revisión final detiene la publicación si queda alguna cédula conocida.
-- El servidor no guarda nada de quien lo usa. Los radicados, lo que se vigila y los datos para firmar quedan en el navegador, que los envía solo para responder o escribir una carta.
+- El servidor no guarda nada de quien consulta. Los radicados, lo que se vigila y los datos para firmar quedan en el navegador, que los envía solo para responder o escribir una carta.
+- Para contar cuánta gente hay en línea, el navegador envía un número al azar que cambia cada día y la sección abierta. No se guarda la dirección IP.
 - Solo se atienden las consultas de una lista (`PERMITIDAS` en `backend/publico.py`). La base se abre en modo de solo lectura.
 
 **Cuánto aguanta y cuánto cuesta.** El plan gratis de Render se duerme tras 15 minutos sin visitas (la siguiente espera cerca de un minuto) e incluye 5 GB de tráfico al mes. Si va a entrar mucha gente, cambia `plan: free` por `plan: 0.5c-512mb` en `render.yaml` (7 dólares al mes): no se duerme.
@@ -98,6 +99,23 @@ $env:VIGIA_PUBLICO = "1"
 python publicar.py --bajar
 python -m uvicorn api:app --port 8012
 ```
+
+## 👥 Ingreso y administración
+
+Buscar, denunciar y vigilar no necesita cuenta. El botón **Entrar**, arriba a la derecha, es para el equipo que administra Vigía.
+
+| Rol | Qué puede hacer |
+|---|---|
+| **Administrador** | Ver cuántas personas hay en línea y qué sección miran, las visitas de los últimos 30 días, crear y gestionar usuarios, asignar contratos y ver la actividad del equipo |
+| **Equipo** | Ver lo que le asignaron, marcar en qué va y escribir lo que encontró |
+
+- **Primer ingreso.** El usuario es `admin`. En internet, la clave es la que pusiste en Render; en tu computador la escoges la primera vez que entras. La clave nunca se escribe en el código, porque este repositorio es público.
+- **Crear usuarios.** Vigía genera una clave temporal y un mensaje listo para enviar. La persona debe cambiarla al entrar. También se puede cambiar el rol, dar una clave nueva, desactivar, cerrar sesiones o eliminar.
+- **Asignar.** Abre un contrato, una entidad, una empresa o un municipio y toca **Asignar a alguien**, o escribe el número del contrato en **Administración → Asignaciones**.
+- **Si olvidas la clave de administrador.** En Render, cambia `VIGIA_ADMIN_CLAVE` por otra. En tu computador, borra el archivo `backend/cuentas.db`: se borran también los demás usuarios.
+- **Seguridad.** Las claves se guardan con scrypt. Seis intentos fallidos bloquean esa conexión 15 minutos, y las sesiones terminan tras un día sin uso o una semana.
+
+> **La base gratis de Render dura 30 días.** Ahí quedan los usuarios, las asignaciones y el conteo de visitas. Antes de esa fecha pásala a un plan pago en Render o pon en `VIGIA_CUENTAS_URL` la dirección de otra base PostgreSQL. Si se vence, la consulta de contratos sigue funcionando, pero el equipo no puede entrar. Render permite una sola base gratis por cuenta.
 
 ## 📂 Estructura del proyecto
 
@@ -145,6 +163,7 @@ python -m uvicorn api:app --port 8012
 │   │   — Versión de internet
 │   ├── publicar.py                # Lo que hace GitHub cada día: descarga el país, analiza, quita datos personales y publica
 │   ├── publico.py                 # Servidor abierto a cualquiera: lista de consultas, límites, memoria y datos nuevos
+│   ├── cuentas.py                 # Ingreso, administración, asignaciones y personas en línea
 │   │   — Otros
 │   ├── mantenimiento.py           # Diagnóstico y copia de respaldo
 │   ├── config_local.py            # Claves y ajustes guardados en .env
@@ -155,6 +174,8 @@ python -m uvicorn api:app --port 8012
 │   ├── index.html                 # Estructura y secciones
 │   ├── apps.js                    # Conexión, filtros, casos, revisión de documentos y arranque
 │   ├── contrato.js                # Lo que se ve al abrir un contrato, incluida la ruta para actuar
+│   ├── cuenta.js                  # Ingreso del equipo y señal de que la página sigue abierta
+│   ├── admin.js                   # Panel de administración (solo se descarga si entra un administrador)
 │   ├── publico.js                 # Versión de internet: guarda lo tuyo en el navegador y compartir enlaces
 │   ├── vistas.js                  # Inicio, lista de contratos, abiertos, vigilancia, fichas, gráficas y estado
 │   └── styles.css                 # Estilos
@@ -416,6 +437,10 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_CORS_ORIGENES` | Sitios web que pueden consultar esta API, separados por coma. En tu computador, por defecto, ninguno: otra página abierta en el navegador no puede leer tus casos. En un servidor que define `PORT` (Render), por defecto, todos | — |
 | `VIGIA_HOSTS_LOCALES` | Direcciones adicionales que se tratan como tu propio computador, separadas por coma | — |
 | `VIGIA_PUBLICO` | `1` abre la versión de internet: solo lectura, sin guardar nada de quien la usa | — |
+| `VIGIA_ADMIN_CLAVE` | Clave del usuario administrador. Si se cambia, queda la nueva | en tu computador se crea al entrar por primera vez |
+| `VIGIA_ADMIN_USUARIO` | Nombre de ese usuario | `admin` |
+| `VIGIA_CUENTAS_URL` | Dirección de la base PostgreSQL donde se guardan los usuarios | — |
+| `VIGIA_CUENTAS_DB` | Archivo donde se guardan si no hay PostgreSQL | `cuentas.db`, junto a la base de contratos |
 | `VIGIA_DATOS_URL` | Dirección del `version.json` con los datos de la versión de internet | la publicación `datos-publicos` de este repositorio |
 | `VIGIA_EXPEDIENTE_HORAS` | Horas que se reutiliza el expediente en vivo de un contrato antes de volver a consultarlo | `12` |
 
@@ -426,7 +451,7 @@ pip install -r backend/requirements.txt -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-`tests/test_publico.py` comprueba que en los datos publicados no quede información personal y que nadie pueda ver lo de otra persona ni cambiar la base.
+`tests/test_publico.py` comprueba que en los datos publicados no quede información personal y que nadie pueda ver lo de otra persona ni cambiar la base. `tests/test_cuentas.py` prueba el ingreso y la administración; con `VIGIA_PRUEBA_PG=postgresql://…` los repite en PostgreSQL.
 
 ## 🛠️ Instalación y uso desde la consola
 

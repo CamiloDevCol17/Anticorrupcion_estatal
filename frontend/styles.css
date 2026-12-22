@@ -497,6 +497,46 @@ tbody tr.is-clickable:hover { background: var(--ink-3); }
 .globo { position: fixed; z-index: 1100; left: 50%; bottom: 26px; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); padding: 13px 20px; background: var(--text-hi); color: #14181E; border-radius: 10px; font-weight: 600; box-shadow: 0 12px 34px rgba(0,0,0,.5); }
 
 /* ===================== PANTALLAS MEDIANAS Y CELULAR ===================== */
+/* ===================== INGRESO Y ADMINISTRACIÓN ===================== */
+.conexion--cuenta { color: var(--gold-txt); font-weight: 600; }
+.entrada { max-width: 440px; margin: 0 auto; }
+.formulario { display: grid; gap: 14px; margin: 14px 0 0; }
+.formulario input, .formulario select { width: 100%; }
+.formulario .btn { justify-self: start; }
+.formulario--fila { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); align-items: end; margin-bottom: 18px; }
+.formulario .campo--todo, .formulario .error { grid-column: 1 / -1; }
+.plegable > .formulario { margin: 4px 0 6px; }
+.error { color: var(--rust-txt); margin: 0; font-weight: 600; }
+.btn--peligro { background: transparent; border-color: var(--rust); color: var(--rust-txt); }
+.btn--peligro:hover { border-color: var(--rust-txt); }
+.admin-cuerpo { padding-top: 20px; }
+.en-vivo { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 4px; font-size: 18px; }
+.en-vivo strong { font: 600 54px/1.05 var(--font-display); font-variant-numeric: lining-nums; }
+.en-vivo__punto { width: 12px; height: 12px; border-radius: 50%; background: var(--verde-txt); align-self: center; animation: vigia-late 2s ease-in-out infinite; }
+@keyframes vigia-late { 50% { opacity: .35; } }
+.admin-cuerpo .tarjeta h3 { margin: 18px 0 10px; font-size: 17px; }
+.cifras--dentro { margin: 10px 0 0; }
+.cifras--dentro > div { background: var(--ink-3); border: 0; }
+.lista > .tarjeta { margin: 0; }
+.usuario { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 6px 24px; }
+.admin-cuerpo .usuario h3, .asignado h3, .admin-cuerpo .asignado h3 { margin: 0; }
+.usuario p { margin: 0; }
+.usuario__d { font-size: 15px; color: #CBD2DA; }
+.usuario__mas { grid-column: 1 / -1; }
+.usuario__mas > summary { color: var(--gold-txt); font-weight: 600; font-size: 15px; padding: 4px 0; }
+.usuario--inactivo h3 { color: var(--slate); }
+.clave { font-family: var(--font-mono); font-size: 19px; }
+.asignado__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 14px; color: var(--slate); }
+.asignado__nota, .asignado__respuesta p { white-space: pre-line; margin: 8px 0 0; }
+.asignado__respuesta { margin: 12px 0; padding: 12px 14px; background: var(--ink-3); border-radius: 8px; }
+.ficha-estado { padding: 3px 10px; border-radius: 99px; background: var(--ink-3); color: var(--text-hi); font-weight: 600; }
+.ficha-estado--en_curso { background: var(--gold); color: #14100A; }
+.ficha-estado--listo { color: var(--verde-txt); }
+.tarde { color: var(--rust-txt); font-weight: 600; }
+.registro { list-style: none; margin: 0; padding: 0; }
+.registro li { display: flex; gap: 18px; padding: 10px 0; border-bottom: 1px solid var(--line-dark); }
+.registro time { flex: 0 0 150px; color: var(--slate); font-size: 14px; }
+
 @media (max-width: 960px) {
   .accesos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rejilla, .vigilados { grid-template-columns: minmax(0, 1fr); }
@@ -508,6 +548,7 @@ tbody tr.is-clickable:hover { background: var(--ink-3); }
   .marca__v { width: 36px; height: 36px; font-size: 20px; }
   .marca__txt strong { font-size: 21px; }
   .marca__txt small, .conexion.is-ok span:last-child { display: none; }
+  .conexion--cuenta { min-height: 40px; }
   .cabecera__der { gap: 6px; }
   .cabecera .btn { padding: 8px 12px; min-height: 40px; }
   .nav { padding: 0 8px; }
@@ -546,4 +587,7 @@ tbody tr.is-clickable:hover { background: var(--ink-3); }
   .timeline__fecha { text-align: left; }
   .cifras { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cifras dd { font-size: 21px; }
+  .usuario { grid-template-columns: minmax(0, 1fr); }
+  .registro li { flex-direction: column; gap: 0; }
+  .registro time { flex-basis: auto; }
 }

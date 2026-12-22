@@ -3,7 +3,7 @@
 // denuncia, lote y eventos. contrato.js y vistas.js se cargan antes.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "12"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "13"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -1741,7 +1741,7 @@ async function iniciarLote(btn) {
 // Navegación por pasos (vistas)
 // ---------------------------------------------------------------------
 
-const VISTAS = ["inicio", "contratos", "abiertos", "casos", "vigilancia", "lote", "estadisticas", "estado", "acerca"];
+const VISTAS = ["inicio", "contratos", "abiertos", "casos", "vigilancia", "lote", "estadisticas", "estado", "acerca", "cuenta", "admin"];
 const VISTAS_LOCALES = ["lote", "estado"]; // no existen en la versión de internet
 const VISTAS_ANTES = { riesgo: "contratos", expedientes: "contratos" }; // enlaces guardados de la versión anterior
 
@@ -1764,6 +1764,7 @@ function mostrarVista(v, { arriba = true } = {}) {
   if (location.hash !== `#${v}`) history.replaceState(null, "", `#${v}`);
   if (arriba) window.scrollTo({ top: 0 });
   state.vista = v;
+  Cuenta.cambioSeccion();
   refrescarVista();
 }
 
@@ -1771,7 +1772,7 @@ function mostrarVista(v, { arriba = true } = {}) {
 function refrescarVista() {
   if (!state.lista) return; // todavía no hay conexión
   cargarPendiente();
-  const cargar = { inicio: loadInicio, abiertos: loadAbiertos, vigilancia: loadVigilancia, estado: loadEstado }[state.vista];
+  const cargar = { inicio: loadInicio, abiertos: loadAbiertos, vigilancia: loadVigilancia, estado: loadEstado, cuenta: Cuenta.mostrar, admin: Cuenta.mostrarAdmin }[state.vista];
   if (cargar) Promise.resolve(cargar()).catch((err) => console.error(err));
 }
 
@@ -1793,6 +1794,7 @@ async function init() {
   window.addEventListener("hashchange", () => mostrarVista((location.hash || "").slice(1), { arriba: false }));
   await checkHealth();
   state.lista = true;
+  Cuenta.iniciar().catch((err) => console.error(err));
   const publica = Publico.activo();
   if (publica) mostrarVista(state.vista, { arriba: false });
   else {
