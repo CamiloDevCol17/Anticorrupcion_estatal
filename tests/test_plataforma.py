@@ -239,6 +239,10 @@ def test_plazo_del_borrador():
     assert r["borrador"] and r["limite_accion"] == "2026-12-23"  # 10 días hábiles
     r = abiertos.plazos({**p, "fase": "Presentación de oferta"}, hoy=date(2026, 12, 21))
     assert r["limite_accion"] == "2027-01-15"  # adendas: 3 días hábiles antes del cierre en licitación
+    r = abiertos.plazos(p, hoy=date(2026, 12, 24))  # venció: ni el texto ni la etiqueta pueden decir que todavía se puede
+    assert r["borrador"] and r["limite_accion"] is None and "ya debió pasar" in r["que_hacer"]
+    vistas = (Path(__file__).resolve().parents[1] / "frontend" / "vistas.js").read_text(encoding="utf-8")
+    assert "todavía recibe observaciones" not in vistas and "Borrador: ya debió pasar el plazo para opinar" in vistas
 
 
 # --------------------------------------------------------------------- vigilancia
