@@ -346,7 +346,7 @@ function montarLugar() {
 // ---------------------------------------------------------------------
 
 function diasRestantes(p) {
-  if (p.borrador) return p.limite_accion ? `Borrador: recibe observaciones hasta el ${fechaCorta(p.limite_accion)}` : "Borrador: todavía recibe observaciones";
+  if (p.borrador) return p.limite_accion ? `Borrador: recibe observaciones hasta el ${fechaCorta(p.limite_accion)}` : "Borrador: ya debió pasar el plazo para opinar";
   const d = p.dias_restantes;
   if (d == null) return "Sin fecha de cierre";
   return d <= 0 ? "Cierra hoy" : d === 1 ? "Cierra mañana" : `Cierra en ${d} días`;

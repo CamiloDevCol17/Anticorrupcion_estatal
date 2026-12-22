@@ -3,7 +3,7 @@
 // denuncia, lote y eventos. contrato.js y vistas.js se cargan antes.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "13"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "14"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
