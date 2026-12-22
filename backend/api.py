@@ -26,6 +26,7 @@ Documentación interactiva: http://127.0.0.1:8001/docs
 from __future__ import annotations
 
 import gzip
+import ipaddress
 import json
 import logging
 import os
@@ -39,6 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Callable, Iterator
+from urllib.parse import urlsplit
 
 BACKEND_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BACKEND_DIR))
@@ -126,8 +128,23 @@ if not publico.ACTIVO:  # en internet solo la usa su propia página, y de los pe
     app.add_middleware(CORSMiddleware, allow_origins=_ORIGENES, allow_origin_regex=_LOCAL, allow_methods=["*"], allow_headers=["*"])
 
 
+def _direccion_ajena(host: str) -> bool:
+    """Un sitio de internet puede hacer que su propio nombre apunte a tu computador y así leer Vigía como si fuera él (DNS rebinding).
+    Por eso aquí solo se atiende por «localhost», por una dirección IP o por los nombres que se hayan autorizado."""
+    nombre = (urlsplit("//" + host).hostname or "") if host else ""
+    if "." not in nombre or nombre.endswith((".localhost", ".local")) or "*" in _ORIGENES:
+        return False
+    try:
+        ipaddress.ip_address(nombre)
+        return False
+    except ValueError:
+        return nombre not in {*os.environ.get("VIGIA_HOSTS_LOCALES", "").lower().split(","), *(urlsplit(o).hostname for o in _ORIGENES)}
+
+
 async def solo_origenes_propios(request: Request, call_next: Callable) -> Response:
     """Rechaza cambios pedidos desde otra página web (el navegador los envía aunque CORS impida leer la respuesta)."""
+    if _direccion_ajena(request.headers.get("host") or ""):
+        return Response('{"detail":"Abre Vigía con la dirección http://127.0.0.1 que aparece al encenderla."}', status_code=403, media_type="application/json")
     origen = (request.headers.get("origin") or "").rstrip("/")
     if request.method in ("POST", "PUT", "DELETE", "PATCH") and origen and "*" not in _ORIGENES:
         mismo = origen.split("://", 1)[-1] == request.headers.get("host")

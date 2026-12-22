@@ -22,6 +22,7 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 from legal import AUTORIDAD_TEXTO, AUTORIDADES, NORMAS_PETICION
+from reports import sin_formula
 
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
          "septiembre", "octubre", "noviembre", "diciembre"]
@@ -410,7 +411,7 @@ def paquete(cases: list[dict[str, Any]], peticionario: dict[str, Any] | None = N
             z.writestr(f"{folder}/LEEME.txt", "\n".join(resumen))
             for paso in c["ruta"]:
                 if paso.get("documento"):
-                    w.writerow([c["id"], folder, c["solidez"], c["entidad"], c["proveedor"], c["num_contratos"],
+                    w.writerow([c["id"], folder, c["solidez"], sin_formula(c["entidad"]), sin_formula(c["proveedor"]), c["num_contratos"],
                                 f"{c['valor_total']:.0f}", paso["documento"], paso["autoridad"], paso["cuando"],
                                 "", "", c["vence_respuesta"] if paso["autoridad"] == "entidad" else "", "", ""])
         z.writestr("seguimiento.csv", seguimiento.getvalue())

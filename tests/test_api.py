@@ -111,3 +111,24 @@ def test_casos_api_y_documentos(client):
     z = client.post("/api/casos/paquete", json={"limit": 3})
     assert z.status_code == 200 and z.content[:2] == b"PK"
     assert client.post("/api/casos/paquete", params={"departamento": "NoExiste"}, json={"limit": 3}).status_code == 404
+
+
+def test_los_archivos_de_excel_no_ejecutan_formulas():
+    import reports
+    malo = '=HYPERLINK("http://malo.example","ver")'
+    filas = reports.to_csv([{"nombre": malo, "b": "+57 300", "c": "@SUM(A1)", "d": "ALCALDÍA", "valor": -5.0, "e": " =1+1"}]).splitlines()[1]
+    assert filas.startswith("\"'=HYPERLINK") and ";'+57 300;'@SUM(A1);ALCALDÍA;-5;' =1+1" in filas
+
+
+def test_ningun_sitio_puede_hacerse_pasar_por_este_computador(client):
+    for host in ("ataque.example:8001", "127.0.0.1.ataque.example", "localhost.ataque.example"):
+        for metodo, ruta in (("GET", "/api/respaldo.zip"), ("GET", "/api/seguimiento"), ("GET", "/"), ("POST", "/api/scan/run")):
+            assert client.request(metodo, ruta, headers={"Host": host}).status_code == 403, (host, ruta)
+    for host in ("127.0.0.1:8001", "localhost:8001", "[::1]:8001", "192.168.1.20:8001", "mi-pc", "mi-pc.local:8001"):
+        assert client.get("/api/health", headers={"Host": host}).status_code == 200, host
+
+
+def test_un_nombre_propio_se_puede_autorizar(client, monkeypatch):
+    monkeypatch.setenv("VIGIA_HOSTS_LOCALES", "vigia.miempresa.co")
+    assert client.get("/api/health", headers={"Host": "vigia.miempresa.co"}).status_code == 200
+    assert client.get("/api/health", headers={"Host": "otra.miempresa.co"}).status_code == 403

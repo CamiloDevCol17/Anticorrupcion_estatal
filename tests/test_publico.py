@@ -37,7 +37,7 @@ V1, V2 = "2026-01-01T09:00:00", "2026-01-02T09:00:00"
 
 
 def _base(ruta: Path, cambios: dict | None = None, extra=()) -> Path:
-    empresa = dict(tipodocproveedor="NIT", documento_proveedor=EMPRESA, proveedor_adjudicado="CONSTRUCTORA EL PUENTE SAS", codigo_proveedor="700", tipo_de_contrato="Obra",
+    empresa = dict(tipodocproveedor="NIT", documento_proveedor=EMPRESA, proveedor_adjudicado="CONSTRUCTORA EL PUENTE SAS (ventas@puente.example)", codigo_proveedor="700", tipo_de_contrato="Obra",
                    identificaci_n_representante_legal=CEDULAS["representante"], nombre_representante_legal="ROSA REPRESENTANTE", domicilio_representante_legal="Carrera 9 # 8-7",
                    n_mero_de_documento_supervisor=CEDULAS["supervisor"], nombre_supervisor=f"LUIS SUPERVISOR {CEDULAS['supervisor']}",
                    n_mero_de_documento_ordenador_del_gasto=CEDULAS["ordenador"], nombre_ordenador_del_gasto="EVA ORDENADORA")
@@ -49,7 +49,7 @@ def _base(ruta: Path, cambios: dict | None = None, extra=()) -> Path:
     filas[0]["valor_del_contrato"] = "7000000000"
     filas += [contrato("CO1.PCCNTR.200", fecha_de_firma=dia(FIRMA), valor_del_contrato="900000000", nombre_entidad="HOSPITAL DE PRUEBA", nit_entidad="800999888",
                        objeto_del_contrato=f"Asesoría jurídica de Pedro Pérez, C.C. No. {CEDULAS['persona']} de Tunja", **persona),
-              contrato("CO1.PCCNTR.201", fecha_de_firma=dia(FIRMA), valor_del_contrato="900000000", objeto_del_contrato="Apoyo a la gestión",
+              contrato("CO1.PCCNTR.201", fecha_de_firma=dia(FIRMA), valor_del_contrato="900000000", objeto_del_contrato="Apoyo a la gestión, escribir a ana.perez@correo.example",
                        **{**persona, "documento_proveedor": CEDULAS["nombre"], "proveedor_adjudicado": CEDULAS["nombre"], "codigo_proveedor": "702"}),
               *(contrato(f"CO1.PCCNTR.4{i:02}", fecha_de_firma=dia(FIRMA), valor_del_contrato=str(9_000_000 - i * 100_000), objeto_del_contrato="Contrato pequeño sin señales",
                          modalidad_de_contratacion="Contratación directa", justificacion_modalidad_de="Servicios profesionales",
@@ -75,7 +75,7 @@ def datos(tmp_path_factory):
     d = tmp_path_factory.mktemp("publica")
     uno = publicar.empacar(_base(d / "uno.db"), d / "p1", version=V1)
     nuevo = contrato("CO1.PCCNTR.300", fecha_de_firma=dia(FIRMA + timedelta(days=9)), valor_del_contrato="800000000", tipo_de_contrato="Obra", tipodocproveedor="NIT",
-                     documento_proveedor=EMPRESA, proveedor_adjudicado="CONSTRUCTORA EL PUENTE SAS", codigo_proveedor="700", objeto_del_contrato="Pavimentación de la vía")
+                     documento_proveedor=EMPRESA, proveedor_adjudicado="CONSTRUCTORA EL PUENTE SAS (ventas@puente.example)", codigo_proveedor="700", objeto_del_contrato="Pavimentación de la vía")
     dos = publicar.empacar(_base(d / "dos.db", {"CO1.PCCNTR.103": {"valor_del_contrato": "75000000"}}, [nuevo]), d / "p2", anterior=d / "p1" / "publica.db", version=V2)
     return {"carpeta": d, "uno": uno, "dos": dos}
 
@@ -96,6 +96,7 @@ def test_no_se_publica_ningun_dato_personal(datos):
     for p in ("p1", "p2"):
         texto = _todo_el_texto(datos["carpeta"] / p / "publica.db")
         assert not [n for n, c in CEDULAS.items() if c in texto]
+        assert "@correo.example" not in texto and "@puente.example" not in texto and "CONSTRUCTORA EL PUENTE SAS" in texto
         assert "Carrera 9" not in texto and "Calle 5 #" not in texto  # domicilio del representante legal
         assert EMPRESA in texto and "PEDRO PÉREZ" in texto  # el NIT de una empresa y el nombre del contratista sí son públicos
     c = sqlite3.connect(datos["carpeta"] / "p1" / "publica.db")
@@ -148,6 +149,13 @@ def test_limpiar_texto_no_borra_lo_que_no_es_personal():
         assert not re.search(r"\d{3}", publicar.limpiar_texto(t))
 
 
+def test_los_correos_no_se_publican():
+    assert publicar.limpiar_texto("Escribir a ana.perez@correo.example para la visita") == "Escribir a [correo oculto] para la visita"
+    for antes, despues in (("Demo Uno SAS (ventas@uno.example - )", "Demo Uno SAS"), ("Demo Dos SAS (cotizaciones en: a.b@dos.com.example - ) ", "Demo Dos SAS"),
+                           ("juan@correo.example", publicar.SOLO_CORREO), ("JUAN PÉREZ juan@correo.example", "JUAN PÉREZ"), ("DEMO @ CONSULTORES S.A.S", "DEMO @ CONSULTORES S.A.S")):
+        assert publicar.limpiar_nombre(antes) == despues
+
+
 # -- traer los datos nuevos -----------------------------------------------------
 
 def test_trae_los_datos_nuevos_y_rechaza_los_danados(datos, tmp_path, monkeypatch):
@@ -192,7 +200,7 @@ class Servidor:
                 time.sleep(0.1)
 
     def pedir(self, ruta, metodo="GET", cuerpo=None, **cab):
-        r = urllib.request.Request(f"http://127.0.0.1:{self.puerto}{ruta}", method=metodo, data=json.dumps(cuerpo).encode() if cuerpo is not None else None,
+        r = urllib.request.Request(f"http://127.0.0.1:{self.puerto}{ruta}", method=metodo, data=cuerpo if isinstance(cuerpo, bytes) or cuerpo is None else json.dumps(cuerpo).encode(),
                                    headers={"Content-Type": "application/json", **{k.replace("_", "-"): v for k, v in cab.items()}})
         try:
             with urllib.request.urlopen(r, timeout=30) as x:
@@ -306,6 +314,9 @@ def test_la_pagina_protege_a_quien_la_abre(web):
     c, h, _ = web.pedir("/apps.js?v=13")
     assert "immutable" in h["Cache-Control"] and web.pedir("/apps.js?v=13", If_None_Match=h["ETag"])[0] == 304
     assert "Disallow: /api/" in web.pedir("/robots.txt")[2].decode()
+    assert web.pedir("/?contrato=CO1.PCCNTR.999999")[2] == web.pedir("/")[2]  # un número inventado: la portada de siempre
+    enredado = b'{"ruta":"/api/seguimiento","cuerpo":' + b"[" * 100_000
+    assert web.pedir("/api/mio", "POST", enredado)[0] == 400
     # Otra página no puede usar el servidor en nombre de quien la visita
     web.json("/api/mio", "POST", {"ruta": "/api/seguimiento"}, codigo=403, Origin="https://otra.example")
     assert web.pedir("/api/reglas", Origin="https://otra.example")[1]["Access-Control-Allow-Origin"] is None
@@ -365,4 +376,6 @@ def test_ingreso_y_administracion_en_internet(datos, tmp_path):
 def test_ninguna_clave_en_el_codigo():
     """El repositorio es público: la clave del administrador solo puede estar en la configuración del servidor."""
     render = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    for f in ("Procfile", "Dockerfile"):  # donde quede abierta a internet, siempre la versión que no deja modificar nada
+        assert "VIGIA_PUBLICO=1" in (ROOT / f).read_text(encoding="utf-8")
     assert re.search(r"- key: VIGIA_ADMIN_CLAVE\n\s+sync: false", render) and "VIGIA_ADMIN_CLAVE=" not in (ROOT / "README.md").read_text(encoding="utf-8")

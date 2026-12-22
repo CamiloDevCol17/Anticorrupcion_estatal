@@ -136,7 +136,13 @@ def _excel(v: Any) -> Any:
     """Formato amigable para Excel en español (separador ';' y coma decimal)."""
     if isinstance(v, float):
         return str(int(v)) if v.is_integer() else f"{v:.2f}".replace(".", ",")
-    return v
+    return sin_formula(v)
+
+
+def sin_formula(v: Any) -> Any:
+    """Excel ejecuta lo que empieza por «=», «+», «-» o «@». Los nombres los escribe cada contratista en SECOP II: uno con una
+    fórmula podría abrir enlaces o sacar datos del computador de quien descarga. Con un apóstrofo queda como texto."""
+    return "'" + v if isinstance(v, str) and v.lstrip()[:1] in ("=", "+", "-", "@") else v
 
 
 def contracts_csv(conn: sqlite3.Connection, where_sql: str, params: list[Any], order: str, limit: int, nivel: str | None, regla: str | None) -> str:

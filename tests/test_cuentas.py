@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 import cuentas  # noqa: E402
 
-CLAVE = "Prueba.2026"
+CLAVE = "Prueba.larga.2026"
 PG = os.environ.get("VIGIA_PRUEBA_PG")
 MOVIL = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36"
 PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36"
@@ -272,3 +272,39 @@ def test_disco_que_se_borra(tmp_path, monkeypatch):
     monkeypatch.delenv("VIGIA_CUENTAS_DB", raising=False)
     assert not cuentas.Cuentas(None, tmp_path / "x.db", publico=True).permanente
     assert cuentas.Cuentas("postgresql://x", tmp_path / "x.db", publico=True).permanente
+
+
+def test_claves_faciles_de_adivinar(admin):
+    for c in ("Girasol7", "Girasol2026", "2026Girasol!", "Girasol2026x", "Prueba.2026", "colombia2026!", "1234567890", "mi-ana.perez-1", "password12", "aaaaaaaaaab"):
+        assert cuentas.facil(c, "ana.perez"), c
+    for c in ("mango-tren-violeta", "Otra.clave.9", "k7#pQ2v!xZ9"):
+        assert not cuentas.facil(c, "ana.perez"), c
+    admin("POST", "/api/admin/usuarios", 400, usuario="caro", nombre="Caro", clave="Ventana2026")
+
+
+def test_avisa_si_la_clave_del_servidor_es_facil(nueva, monkeypatch):
+    monkeypatch.setenv("VIGIA_ADMIN_CLAVE", "Girasol7")
+    n = Navegador(nueva())
+    n.entrar("admin", "Girasol7")  # no se puede dejar por fuera a quien ya la tiene
+    assert n("GET", "/api/cuenta")["usuario"]["clave_facil"]
+    n.c = nueva()  # se reinicia el servidor: la sesión y el aviso siguen
+    assert n("GET", "/api/cuenta")["usuario"]["clave_facil"]
+    n("POST", "/api/cuenta/clave", 400, actual="Girasol7", nueva="Ventana1999")
+    n("POST", "/api/cuenta/clave", actual="Girasol7", nueva="mango-tren-violeta")
+    assert not n("GET", "/api/cuenta")["usuario"]["clave_facil"]
+
+
+def test_registra_si_prueban_claves_desde_muchas_conexiones():
+    f = cuentas.Freno()
+    r = [f.fallo(f"conexion-{i // 5}", "admin") for i in range(cuentas.FALLOS_USUARIO)]
+    assert r[-1] == "usuario" and not any(r[:-1])
+    with pytest.raises(cuentas.Error):
+        f.revisar("otra-nueva", "admin")
+    f = cuentas.Freno()
+    assert [f.fallo("la-misma", "admin") for _ in range(cuentas.FALLOS_CONEXION)][-1] == "conexion"
+
+
+def test_solicitudes_enredadas_no_tumban_nada():
+    for crudo in (b"[" * 16_000, b'{"a":' * 3_000, b"[1]", b"\xff"):
+        with pytest.raises(cuentas.Error):
+            cuentas.leer_cuerpo(crudo)

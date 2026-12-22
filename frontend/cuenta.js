@@ -62,7 +62,7 @@ const Cuenta = (() => {
   // -- la vista ---------------------------------------------------------------
 
   const campoClave = (nombre, texto, uso) =>
-    `<label class="campo"><span>${texto}</span><input type="password" name="${nombre}" autocomplete="${uso}" required${uso === "new-password" ? ' minlength="8"' : ""} /></label>`;
+    `<label class="campo"><span>${texto}</span><input type="password" name="${nombre}" autocomplete="${uso}" required${uso === "new-password" ? ' minlength="10"' : ""} /></label>`;
   const caja = (titulo, texto, cuerpo) =>
     `<article class="tarjeta entrada"><h2>${titulo}</h2>${texto ? `<p>${texto}</p>` : ""}${cuerpo}</article>`;
   const formulario = (accion, campos, boton) =>
@@ -111,7 +111,7 @@ const Cuenta = (() => {
     document.getElementById("cuenta-sub").textContent = u ? "" : "Es solo para quienes administran Vigía. Para buscar, denunciar y vigilar no necesitas cuenta.";
     if (!u && info.primera_vez) {
       v.innerHTML = caja("Crea la clave de administrador", "Es la primera vez que entras. El usuario es <strong>admin</strong> y la clave la escoges tú ahora.",
-        formulario("crear-admin", campoClave("clave", "Clave (mínimo 8 caracteres)", "new-password") + campoClave("repetir", "Escríbela otra vez", "new-password"), "Crear y entrar"));
+        formulario("crear-admin", campoClave("clave", "Clave (mínimo 10 caracteres)", "new-password") + campoClave("repetir", "Escríbela otra vez", "new-password"), "Crear y entrar"));
     } else if (!u && info.sin_configurar) {
       v.innerHTML = caja("Falta la clave de administrador", "En Render, abre el servicio, entra a <strong>Environment</strong> y agrega la variable <strong>VIGIA_ADMIN_CLAVE</strong> con la clave que quieras. El usuario es <strong>admin</strong>.", "");
     } else if (!u) {
@@ -123,17 +123,23 @@ const Cuenta = (() => {
     } else {
       const t = await pedir("GET", "/api/cuenta/trabajo").catch(() => ({ asignaciones: [] }));
       v.innerHTML = `
+        ${avisoClave(false)}
         ${esAdmin() ? `<div class="llamado"><p><strong>Administras Vigía.</strong> Mira cuánta gente hay en línea, crea usuarios y reparte el trabajo.</p><button type="button" class="btn btn--primary" data-ir="admin">Abrir administración</button></div>` : ""}
         <div class="seccion"><header class="seccion__head"><h2>Lo que te asignaron</h2></header>
           ${t.asignaciones.length ? `<div class="lista">${t.asignaciones.map(trabajoHtml).join("")}</div>` : `<p class="nota">No tienes nada asignado por ahora.</p>`}</div>
         <div class="seccion"><header class="seccion__head"><h2>Tu cuenta</h2></header>
-          <details class="plegable"><summary>Cambiar mi clave</summary>${cambioClave()}</details>
+          <details class="plegable"${u.clave_facil ? " open" : ""}><summary>Cambiar mi clave</summary>${cambioClave()}</details>
           <button type="button" class="btn" data-cuenta-salir>Cerrar sesión</button></div>`;
     }
   }
 
+  const avisoClave = (boton = true) =>
+    yo() && yo().clave_facil
+      ? `<div class="llamado llamado--alerta"><p><strong>Tu clave es fácil de adivinar.</strong> Cámbiala por tres o cuatro palabras que no tengan relación. Con ella se administra toda la página.</p>${boton ? `<button type="button" class="btn btn--primary" data-ir="cuenta">Cambiar mi clave</button>` : ""}</div>`
+      : "";
+
   const cambioClave = () =>
-    formulario("clave", campoClave("actual", "Clave actual", "current-password") + campoClave("nueva", "Clave nueva (mínimo 8 caracteres)", "new-password") + campoClave("repetir", "Escríbela otra vez", "new-password"), "Guardar clave");
+    formulario("clave", campoClave("actual", "Clave actual", "current-password") + campoClave("nueva", "Clave nueva (mínimo 10 caracteres)", "new-password") + campoClave("repetir", "Escríbela otra vez", "new-password"), "Guardar clave");
 
   async function enviar(form) {
     const accion = form.dataset.cuentaForm;
@@ -280,5 +286,5 @@ const Cuenta = (() => {
     if (pista) await revisar().catch(() => {});
   }
 
-  return { iniciar, mostrar, mostrarAdmin, esAdmin, yo, pedir, botonAsignar, cambioSeccion, enlace, plazoTexto, ESTADOS, revisar };
+  return { iniciar, mostrar, mostrarAdmin, esAdmin, yo, pedir, avisoClave, botonAsignar, cambioSeccion, enlace, plazoTexto, ESTADOS, revisar };
 })();

@@ -56,6 +56,7 @@ window.Admin = (() => {
     const s = r.servidor;
     const vistas = Object.entries(r.hoy.secciones).slice(0, 6).map(([k, n]) => ({ nombre: SECCION[k] || k, valor: n }));
     el("admin-cuerpo").innerHTML = `
+      ${Cuenta.avisoClave()}
       ${s.permanente ? "" : `<div class="tarjeta tarjeta--aviso"><h2>Los usuarios se van a borrar</h2><p>Este servidor pierde sus archivos cada vez que se reinicia. Para conservar los usuarios y las visitas, conecta una base de datos: en Render, crea una PostgreSQL y pon su dirección interna en la variable <strong>VIGIA_CUENTAS_URL</strong>.</p></div>`}
       <div class="rejilla">
         <article class="tarjeta" id="admin-en-linea" aria-live="polite">${enLineaHtml(r.en_linea)}</article>
@@ -137,7 +138,7 @@ window.Admin = (() => {
           <label class="campo"><span>Nombre</span><input name="nombre" maxlength="80" placeholder="Nombre y apellido" autocomplete="off" required /></label>
           <label class="campo"><span>Usuario</span><input name="usuario" maxlength="30" placeholder="Sin espacios ni tildes" autocomplete="off" autocapitalize="none" spellcheck="false" required /></label>
           <label class="campo"><span>Rol</span><select name="rol">${opciones(QUE_HACE, "equipo")}</select></label>
-          <label class="campo"><span>Clave temporal</span><input name="clave" minlength="8" placeholder="Vacía: Vigía crea una" autocomplete="off" /></label>
+          <label class="campo"><span>Clave temporal</span><input name="clave" minlength="10" placeholder="Vacía: Vigía crea una" autocomplete="off" /></label>
           <button type="submit" class="btn btn--primary">Crear usuario</button>
           <p class="error" role="alert" hidden></p>
         </form></details>

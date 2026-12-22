@@ -92,6 +92,18 @@ def coincide(clave: str, guardada: str) -> bool:
 _FALSA = "$".join(["scrypt", str(_N), str(_R), str(_P), base64.b64encode(b"\0" * 16).decode(), base64.b64encode(b"\0" * 32).decode()])
 
 
+_COMUNES = {"password", "contraseña", "contrasena", "qwerty", "qwertyuiop", "admin", "administrador", "vigia", "colombia", "anticorrupcion", "secop"}
+
+
+def facil(clave: str, usuario: str) -> bool:
+    """Si alguien la podría adivinar probando: corta, solo números o una sola palabra con números y signos alrededor (Girasol2026!)."""
+    c = clave.lower()
+    letras = re.findall(r"[^\W\d_]+", c)
+    palabras = [x for x in letras if len(x) > 3]
+    return (len(c) < 10 or len(set(c)) < 5 or c.isdigit() or (len(usuario) > 2 and usuario.lower() in c) or (len(palabras) == 1 and palabras[0] in _COMUNES)
+            or (len(c) < 16 and len(palabras) == 1 and sum(map(len, letras)) - len(palabras[0]) < 3))
+
+
 def clave_temporal() -> str:
     """Fácil de dictar por teléfono: sin letras que se confundan."""
     letras = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -264,15 +276,15 @@ class Freno:
                     minutos = int((VENTANA_FALLOS - (t - recientes[0])) // 60) + 1
                     raise Error(429, f"Demasiados intentos. Vuelve a probar en {minutos} minuto{'' if minutos == 1 else 's'}.")
 
-    def fallo(self, quien: str, usuario: str) -> bool:
-        """Anota el fallo. Devuelve si con este se bloqueó la conexión."""
+    def fallo(self, quien: str, usuario: str) -> str:
+        """Anota el fallo. Devuelve qué se bloqueó con este: «conexion», «usuario» (lo están probando desde muchas) o nada."""
         t = time.monotonic()
         with self._turno:
             if len(self.fallos) > 20_000:
                 self.fallos = {k: v for k, v in self.fallos.items() if t - v[-1] < VENTANA_FALLOS}
             for k, tope in self._claves(quien, usuario):
                 self.fallos[k] = [x for x in self.fallos.get(k, ()) if t - x < VENTANA_FALLOS][-tope:] + [t]
-            return len(self.fallos[self._claves(quien, usuario)[0][0]]) == FALLOS_CONEXION
+            return next((q for q, (k, tope) in zip(("usuario", "conexion"), reversed(self._claves(quien, usuario))) if len(self.fallos[k]) == tope), "")
 
     def olvidar(self, quien: str, usuario: str) -> None:
         with self._turno:
@@ -325,6 +337,7 @@ class Cuentas:
         self.presencia, self.freno = Presencia(), Freno()
         self.encendida, self._turno = ahora(), threading.RLock()
         self._lista, self._reintentar, self._guardado = False, 0.0, time.monotonic()
+        self._faciles: set[int] = set()  # quién entró con una clave fácil de adivinar: se le pide cambiarla
         self._conocidos: dict[str, tuple[float, str | None]] = {}  # sesión → nombre, para no preguntar a la base en cada señal
         # En el plan gratis de Render el disco se borra al reiniciar: si las cuentas quedan ahí, hay que decirlo.
         self.permanente = bool(url or os.environ.get("VIGIA_CUENTAS_DB") or not os.environ.get("RENDER"))
@@ -351,6 +364,8 @@ class Cuentas:
         clave = os.environ.get("VIGIA_ADMIN_CLAVE", "")
         nombre = (os.environ.get("VIGIA_ADMIN_USUARIO") or "admin").strip().lower()
         u = self.bd.uno("SELECT * FROM cuentas_usuarios WHERE usuario = ?", nombre)
+        if u and clave and facil(clave, nombre) and coincide(clave, u["clave"]):
+            self._faciles.add(u["id"])
         if not clave or (u and u["clave_env"] and coincide(clave, u["clave_env"])):
             return  # si ya se usó esa clave, manda la que la persona haya puesto después en la página
         cifrada = cifrar(clave)
@@ -474,7 +489,7 @@ class Cuentas:
         hay_admin = bool(s) or bool(self.bd.uno("SELECT id FROM cuentas_usuarios WHERE rol = 'admin' LIMIT 1"))
         r: dict[str, Any] = {"usuario": None, "primera_vez": not hay_admin and p.local and not self.publico, "sin_configurar": not hay_admin and not (p.local and not self.publico)}
         if s:
-            r["usuario"] = {k: s[k] for k in ("id", "usuario", "nombre", "rol")} | {"debe_cambiar": bool(s["debe_cambiar"])}
+            r["usuario"] = {k: s[k] for k in ("id", "usuario", "nombre", "rol")} | {"debe_cambiar": bool(s["debe_cambiar"]), "clave_facil": s["id"] in self._faciles}
             r["pendientes"] = self.bd.uno("SELECT COUNT(*) AS n FROM cuentas_asignaciones WHERE usuario_id = ? AND estado <> 'listo'", s["id"])["n"]
         return r
 
@@ -498,12 +513,15 @@ class Cuentas:
         self.freno.revisar(p.quien, usuario)
         u = self.bd.uno("SELECT * FROM cuentas_usuarios WHERE usuario = ?", usuario)
         if not coincide(clave, u["clave"] if u else _FALSA) or not u:
-            if self.freno.fallo(p.quien, usuario) and u:
-                self._anotar(usuario, "Intentos fallidos de entrar", f"Se bloqueó esa conexión por {VENTANA_FALLOS // 60} minutos")
+            bloqueo = self.freno.fallo(p.quien, usuario)
+            if bloqueo and u:
+                self._anotar(usuario, "Intentos fallidos de entrar", f"Se bloqueó esa conexión por {VENTANA_FALLOS // 60} minutos" if bloqueo == "conexion"
+                             else f"Están probando claves desde muchas conexiones: se bloqueó el ingreso de este usuario por {VENTANA_FALLOS // 60} minutos")
             raise Error(401, "El usuario o la clave no son correctos.")
         if not u["activo"]:
             raise Error(403, "Esta cuenta está desactivada. Habla con quien administra Vigía.")
         self.freno.olvidar(p.quien, usuario)
+        (self._faciles.add if facil(clave, usuario) and not u["debe_cambiar"] else self._faciles.discard)(u["id"])
         self._abrir_sesion(p, u)
         self._anotar(usuario, "Entró", _equipo(p.agente))
         return {"ok": True}
@@ -518,12 +536,12 @@ class Cuentas:
     @staticmethod
     def _clave_valida(clave: Any, usuario: str) -> str:
         clave = str(clave or "")
-        if len(clave) < 8:
-            raise Error(400, "La clave debe tener al menos 8 caracteres.")
+        if len(clave) < 10:
+            raise Error(400, "La clave debe tener al menos 10 caracteres.")
         if len(clave) > 200:
             raise Error(400, "La clave es demasiado larga.")
-        if clave.lower() == usuario.lower() or len(set(clave)) < 4 or clave.lower() in ("12345678", "123456789", "password", "contraseña", "qwertyui", "admin123", "admin1234"):
-            raise Error(400, "Esa clave es muy fácil de adivinar. Escribe otra.")
+        if facil(clave, usuario):
+            raise Error(400, "Esa clave es fácil de adivinar. Usa tres o cuatro palabras que no tengan relación, por ejemplo.")
         return clave
 
     def cambiar_clave(self, p: Pedido) -> dict[str, Any]:
@@ -536,6 +554,7 @@ class Cuentas:
         if nueva == p.cuerpo.get("actual"):
             raise Error(400, "La clave nueva debe ser distinta de la actual.")
         self.bd.hacer("UPDATE cuentas_usuarios SET clave = ?, debe_cambiar = 0 WHERE id = ?", cifrar(nueva), u["id"])
+        self._faciles.discard(u["id"])
         self._cerrar_sesiones(u["id"], menos=p.yo["huella"])
         self._anotar(u["usuario"], "Cambió su clave")
         return {"ok": True}
@@ -764,7 +783,7 @@ def es_mia(ruta: str) -> bool:
 def leer_cuerpo(crudo: bytes) -> dict[str, Any]:
     try:
         d = json.loads(crudo) if crudo else {}
-    except ValueError:
+    except (ValueError, RecursionError):  # lo segundo, con miles de corchetes uno dentro de otro
         d = None
     if not isinstance(d, dict):
         raise Error(400, "Solicitud no válida.")
