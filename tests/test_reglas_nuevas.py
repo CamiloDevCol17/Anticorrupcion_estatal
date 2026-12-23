@@ -131,6 +131,22 @@ def test_r27_honorarios_atipicos(tmp_path):
     assert not any("R27_HONORARIOS_ATIPICOS" in a.get(f"N{i}", {}) for i in range(24))
 
 
+def test_r32_compra_partida(tmp_path):
+    comun = dict(modalidad_de_contratacion="Mínima cuantía", tipo_de_contrato="Suministros", documento_proveedor="901333444", tipodocproveedor="NIT", valor_del_contrato="39000000")
+    par = lambda c, a, b, dias=10, **x: [contrato(f"{c}{i}", nombre_entidad=f"ALCALDÍA {c}", proceso_de_compra=f"B-{c}{i}", objeto_del_contrato=o,  # noqa: E731
+                                                  fecha_de_firma=dia(LUNES + timedelta(days=i * dias)), **{**comun, **x}) for i, o in enumerate((a, b))]
+    _, a = analizar(tmp_path, [
+        *par("SI", "Suministro de combustible y lubricantes para los vehículos del parque automotor", "Suministro de combustible, y lubricantes para vehículos del parque automotor municipal"),
+        *par("OTRA", "Suministro de papelería para las dependencias de la administración municipal", "Suministro de muebles para las dependencias de la administración municipal"),
+        *par("LEJOS", "Suministro de combustible para los vehículos del municipio", "Suministro de combustible para los vehículos del municipio", dias=45),
+        *par("POCO", "Suministro de combustible para los vehículos del municipio", "Suministro de combustible para los vehículos del municipio", valor_del_contrato="15000000"),
+        *par("VOTO", "Suministro de refrigerios para las elecciones, primera vuelta", "Suministro de refrigerios para las elecciones, segunda vuelta"),
+    ])
+    con = {c for c in a if "R32_COMPRA_PARTIDA" in a[c]}
+    assert con == {"SI0", "SI1"}
+    assert "2 contratos de mínima cuantía casi iguales en 10 días" in a["SI0"]["R32_COMPRA_PARTIDA"][0] and "SI1" in a["SI0"]["R32_COMPRA_PARTIDA"][0]
+
+
 def test_r28_oferente_unico_reiterado(tmp_path):
     comun = dict(documento_proveedor="901222333", tipodocproveedor="NIT", proveedor_adjudicado="GANA SOLO SAS", tipo_de_contrato="Suministros",
                  modalidad_de_contratacion="Selección Abreviada de Menor Cuantía", valor_del_contrato="60000000")

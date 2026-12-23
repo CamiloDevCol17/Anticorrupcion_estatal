@@ -3,7 +3,7 @@
 // denuncia, lote y eventos. contrato.js y vistas.js se cargan antes.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "15"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "16"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -764,7 +764,7 @@ async function openRevision(idContrato, caseId) {
         <input type="file" id="rev-files" multiple accept=".pdf,.docx,.xlsx,.txt,.csv,.html,.htm,.zip,.jpg,.jpeg,.png" />
         <span>Arrastra aquí los archivos o haz clic para elegirlos (PDF, Word, Excel, ZIP). <span id="rev-files-count"></span></span>
       </label>
-      <label class="rev-check"><input type="checkbox" id="rev-secop" ${c.urlproceso || c.proceso_de_compra ? "" : "disabled"} /> Intentar traerlos de SECOP II automáticamente (experimental: SECOP puede pedir captcha; si falla, súbelos tú).</label>
+      <label class="rev-check"><input type="checkbox" id="rev-secop" ${c.urlproceso || c.proceso_de_compra ? "" : "disabled"} /> Intentar traerlos de SECOP II automáticamente (SECOP II casi siempre exige un navegador; si no los entrega, súbelos tú).</label>
       ${
         ia.gratis && ia.gratis.disponible
           ? `<label class="rev-check"><input type="checkbox" id="rev-ia" checked /> 2. Además, análisis profundo <strong>gratis</strong> con IA (${escapeHtml(ia.gratis.activo || "")}), automático.</label>`
@@ -1344,6 +1344,10 @@ function wireEvents() {
     if (e.target.closest("#ia-config-resumen")) document.getElementById("ia-config-box").dataset.tocado = "1";
     const ir = e.target.closest("[data-ir]");
     if (ir) {
+      if (ir.dataset.hasta) {
+        if (ir.closest("#alert-modal")) closeModal();
+        state.hasta = ir.dataset.hasta; // la vista baja hasta ahí cuando termina de cargar
+      }
       mostrarVista(ir.dataset.ir);
       return;
     }
@@ -1772,7 +1776,7 @@ function mostrarVista(v, { arriba = true } = {}) {
 function refrescarVista() {
   if (!state.lista) return; // todavía no hay conexión
   cargarPendiente();
-  const cargar = { inicio: loadInicio, abiertos: loadAbiertos, vigilancia: loadVigilancia, estado: loadEstado, cuenta: Cuenta.mostrar, admin: Cuenta.mostrarAdmin }[state.vista];
+  const cargar = { inicio: loadInicio, abiertos: loadAbiertos, vigilancia: loadVigilancia, estadisticas: loadModelos, estado: loadEstado, cuenta: Cuenta.mostrar, admin: Cuenta.mostrarAdmin }[state.vista];
   if (cargar) Promise.resolve(cargar()).catch((err) => console.error(err));
 }
 

@@ -460,8 +460,8 @@ LEGAL: dict[str, dict[str, Any]] = {
     },
     "R27_HONORARIOS_ATIPICOS": {
         "solidez": "debil",
-        "explicacion": "Lo que se paga al mes a esta persona natural está muy por encima de lo que la misma entidad paga "
-                       "normalmente por servicios de este tipo. Puede tener explicación (alta especialización, que el valor incluya "
+        "explicacion": "Lo que se paga al mes a esta persona natural está muy por encima de lo que la misma entidad, u otras "
+                       "del país, pagan normalmente por servicios de este tipo. Puede tener explicación (alta especialización, que el valor incluya "
                        "materiales o un producto completo), y esa explicación debe estar en los estudios previos.",
         "normas": [
             "Los estudios previos deben justificar el valor estimado del contrato (art. 2.2.1.1.2.1.1 numeral 4 del Decreto 1082 de 2015).",
@@ -473,6 +473,44 @@ LEGAL: dict[str, dict[str, Any]] = {
         "documentos": ["Análisis del sector y sustento del valor de los honorarios.", "Hoja de vida y soportes de idoneidad y experiencia del contratista."],
         "preguntas": ["¿Cómo se calculó el valor mensual de este contrato y por qué es tan distinto de otros contratos de servicios de la entidad?"],
         "autoridades": ["entidad", "contraloria"],
+    },
+    "R31_CAUSAL_NO_CORRESPONDE": {
+        "solidez": "media",
+        "explicacion": "El contrato se firmó sin concurso usando la causal de «servicios profesionales y de apoyo a la gestión», pero lo "
+                       "que describe es una obra o una compra de bienes. Esa causal solo cubre trabajo intelectual o de apoyo; las obras "
+                       "y las compras se eligen por convocatoria según su valor. Lo detectó un programa que lee el objeto: hay que "
+                       "confirmarlo en el contrato. Puede tener explicación si la causal quedó mal registrada en SECOP II, si había una "
+                       "urgencia declarada o si la entidad tiene un régimen de contratación propio.",
+        "normas": [
+            "La contratación directa solo procede en los casos que la ley enumera; uno de ellos es la prestación de servicios "
+            "profesionales y de apoyo a la gestión (art. 2 numeral 4 literal h de la Ley 1150 de 2007).",
+            "Esos servicios son los de naturaleza intelectual distintos de la consultoría y los relacionados con actividades operativas, "
+            "logísticas o asistenciales (art. 2.2.1.2.1.4.9 del Decreto 1082 de 2015).",
+            "Construir, mantener, instalar o hacer cualquier otro trabajo material sobre inmuebles es un contrato de obra (art. 32 "
+            "numeral 1 de la Ley 80 de 1993).",
+            "Prohibición de eludir los procedimientos de selección objetiva (art. 24 numeral 8 de la Ley 80 de 1993).",
+        ],
+        "documentos": ["Acto administrativo o documento que justificó la contratación directa y la causal invocada.",
+                       "Estudios previos, con el análisis de la modalidad de selección.",
+                       "Listado de bienes entregados u obras ejecutadas, con cantidades y precios unitarios."],
+        "preguntas": ["¿Por qué se usó la causal de servicios profesionales y de apoyo a la gestión para este objeto, y por qué no se abrió un "
+                      "proceso con convocatoria?"],
+        "autoridades": ["entidad", "procuraduria", "contraloria"],
+    },
+    "R32_COMPRA_PARTIDA": {
+        "solidez": "media",
+        "explicacion": "La entidad firmó con el mismo proveedor, en 30 días o menos, dos o más contratos de mínima cuantía que piden casi "
+                       "lo mismo, aunque cambien algunas palabras. Juntos superan la mínima cuantía de la entidad, así que podrían haber "
+                       "exigido un proceso con más competencia. Solo es fraccionamiento si era una misma necesidad dividida para "
+                       "evitar ese proceso; si eran necesidades distintas o surgieron después, es válido.",
+        "normas": [
+            "Prohibición de eludir los procedimientos de selección objetiva (art. 24 numeral 8 de la Ley 80 de 1993).",
+            "La mínima cuantía solo cubre contratos que no pasen del 10 % de la menor cuantía de la entidad (art. 2 numeral 5 de la Ley 1150 de 2007).",
+        ],
+        "documentos": ["Estudios previos y análisis del sector de cada contrato.", "Plan Anual de Adquisiciones, en la línea que corresponda a estas compras.",
+                       "Actas de recibo de cada contrato, con cantidades y fechas."],
+        "preguntas": ["¿Por qué no se hizo un solo proceso por el valor total de estas compras, si se firmaron con pocos días de diferencia?"],
+        "autoridades": ["entidad", "procuraduria"],
     },
     "R28_OFERENTE_UNICO_REITERADO": {
         "solidez": "media",
@@ -617,6 +655,8 @@ SENCILLO: dict[str, str] = {
     "R28_OFERENTE_UNICO_REITERADO": "Gana una y otra vez sin competencia",
     "R29_URGENCIA_MANIFIESTA": "Se contrató por urgencia, sin concurso",
     "R30_VALOR_POR_CONFIRMAR": "El valor parece mal escrito en SECOP",
+    "R31_CAUSAL_NO_CORRESPONDE": "Una obra o una compra firmada como servicios",
+    "R32_COMPRA_PARTIDA": "Compró casi lo mismo dos veces en un mes",
 }
 
 

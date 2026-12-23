@@ -9,3 +9,5 @@ pypdfium2>=4.30
 pillow>=10.1
 # Denuncias anónimas en PDF
 fpdf2>=2.7
+# Modelos que aprenden de los contratos (aprendizaje.py). La versión en internet no la necesita: recibe los resultados ya calculados
+scikit-learn>=1.4

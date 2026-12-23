@@ -619,6 +619,53 @@ async function loadTimeline() {
   document.getElementById("chart-timeline").innerHTML = columnasMes(await apiGet(`/api/stats/timeline${buildQuery({ ...baseFilterParams(), group_by: "month" })}`));
 }
 
+// Qué hace cada modelo, en palabras de todos los días, y su nota en el examen
+const MODELOS = {
+  objetos: {
+    titulo: "Lee qué se contrató",
+    que: "Avisa cuando una obra o una compra se firmó sin concurso como si fueran servicios profesionales.",
+    nota: (m) => [m.acierto, "veces acierta al decir que un objeto es una obra o una compra."],
+  },
+  honorarios: {
+    titulo: "Calcula cuánto se paga por un trabajo así",
+    que: "Compara el pago mensual de una persona con lo que cobran otras por un trabajo descrito casi igual.",
+    nota: (m) => [m.dentro_de_dos, "pagos quedan entre la mitad y el doble de lo que calcula."],
+    extra: (m) => (m.normales ? `Hoy evitó ${fmtNum(m.normales)} alertas injustas: pagos altos para la entidad, pero normales para ese trabajo, como el de un médico especialista.` : ""),
+  },
+  un_oferente: {
+    titulo: "Prevé dónde no habrá competencia",
+    que: "Avisa en «Abiertos hoy» cuando es probable que llegue una sola oferta, mientras todavía se puede invitar a más gente.",
+    nota: (m) => [m.acierto, `veces acierta cuando avisa. Sin él, sería casi adivinar: ${Math.round(m.sin_modelo * 100)} de cada 100 procesos tienen una sola oferta.`],
+  },
+};
+
+function modeloHtml(m) {
+  const d = MODELOS[m.clave];
+  if (!d) return "";
+  if (!m.usado) {
+    const motivo = m.motivo === "pocos_datos" ? "Todavía hay pocos contratos para aprender esto." : "Hoy no aprobó el examen, así que sus señales no se muestran.";
+    return `<section><h3>${d.titulo}</h3><p>${d.que}</p><p class="nota">${motivo}</p></section>`;
+  }
+  const [parte, que] = d.nota(m);
+  const extra = d.extra ? d.extra(m) : "";
+  return `<section>
+      <h3>${d.titulo}</h3>
+      <p>${d.que}</p>
+      <p class="modelos__nota"><strong>${Math.round(parte * 100)} de cada 100</strong> ${que}</p>
+      ${extra ? `<p>${extra}</p>` : ""}
+      <p class="nota">Aprendió de ${fmtNum(m.aprendio)} ${m.clave === "un_oferente" ? "procesos" : "contratos"} y se examinó con ${fmtNum(m.examen)} desde el ${fechaCorta(m.desde)}.</p>
+    </section>`;
+}
+
+async function loadModelos() {
+  const caja = document.getElementById("modelos");
+  const lista = await apiGet("/api/modelos").catch(() => []);
+  caja.hidden = !lista.length;
+  document.getElementById("modelos-lista").innerHTML = lista.map(modeloHtml).join("");
+  if (state.hasta && !caja.hidden) document.getElementById(state.hasta)?.scrollIntoView({ block: "start" });
+  state.hasta = null;
+}
+
 async function loadModalidades() {
   const d = await apiGet(`/api/stats/modalidades${buildQuery(baseFilterParams())}`);
   document.getElementById("chart-modalidades").innerHTML = barras(d.slice(0, 9).map((x) => ({ nombre: x.modalidad, valor: x.num_contratos })));

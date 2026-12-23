@@ -50,13 +50,13 @@ CASO, CONTRATO = r"[0-9a-f]{10}", r"[A-Za-z0-9._%-]{3,60}"
 # «documento»: escribe un PDF o un Word. «propio»: depende de lo que la persona guardó en su navegador.
 PERMITIDAS: list[tuple[str, re.Pattern[str], str]] = [(m, re.compile(p + r"\Z"), c) for m, p, c in (
     ("GET", r"/api/stats/(summary|irregularidades|timeline|modalidades|top-entidades|top-proveedores)", "dato"),
-    ("GET", r"/api/(contratos|casos|abiertos|buscar|departamentos|municipios|reglas)", "dato"),
+    ("GET", r"/api/(contratos|casos|abiertos|buscar|departamentos|municipios|reglas|modelos)", "dato"),
     ("GET", r"/api/riesgo/(proveedores|entidades)", "dato"),
     ("GET", rf"/api/contratos/{CONTRATO}/(alertas|ruta|comparar|denuncia)", "dato"),
     ("GET", rf"/api/casos/{CASO}", "dato"),
     ("GET", rf"/api/abiertos/{CONTRATO}", "dato"),
     ("GET", r"/api/ficha/(entidad|proveedor|municipio|departamento)", "dato"),
-    ("GET", rf"/api/contratos/{CONTRATO}/expediente", "vivo"),
+    ("GET", rf"/api/contratos/{CONTRATO}/(expediente|documentos)", "vivo"),
     ("GET", rf"/api/contratos/{CONTRATO}/denuncia\.pdf", "documento"),
     ("GET", r"/api/ficha/(entidad|proveedor|municipio|departamento)/informe\.pdf", "documento"),
     ("GET", r"/api/export/(contratos|proveedores|entidades)\.csv", "documento"),

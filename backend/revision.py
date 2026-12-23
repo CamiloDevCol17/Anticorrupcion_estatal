@@ -293,7 +293,7 @@ TIPOS: list[tuple[str, str, list[str]]] = [
         r"analisis\s+del\s+sector", r"estudio\s+de\s+mercado", r"estudio\s+del\s+sector", r"analisis\s+de\s+precios"]),
     ("estudios_previos", "Estudios previos", [r"estudios?\s+(y\s+documentos\s+)?previos?", r"estudio\s+de\s+conveniencia", r"documentos?\s+previos?"]),
     ("contrato", "Contrato / minuta", [
-        r"contrato\s+(de\s+\w+\s+)?(no\.?|n°|numero|nro)", r"minuta", r"clausula\s+primera", r"contrato\s+de\s+(prestacion|obra|compraventa|suministro|consultoria|interventoria)"]),
+        r"contrato\s+(de\s+\w+\s+)?(no\.?|n°|numero|nro)", r"minuta", r"clausulado", r"clausula\s+primera", r"contrato\s+de\s+(prestacion|obra|compraventa|suministro|consultoria|interventoria)"]),
     ("propuesta", "Propuesta / oferta", [r"\bpropuesta\b", r"\boferta\b", r"cotizacion"]),
     ("soportes_contratista", "Hoja de vida / soportes del contratista", [
         r"hoja\s+de\s+vida", r"formato\s+unico", r"\brut\b", r"certificado\s+de\s+existencia", r"camara\s+de\s+comercio", r"antecedentes"]),

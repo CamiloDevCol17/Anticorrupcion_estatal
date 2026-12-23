@@ -2,7 +2,7 @@
 
 **Sistema de monitoreo ciudadano sobre datos abiertos de contratación pública (SECOP II)**
 
-Vigía descarga, analiza y califica contratos del Estado colombiano usando datos abiertos de [SECOP II (datos.gov.co)](https://www.datos.gov.co), detectando automáticamente **30 señales de alerta** que incluyen fraccionamiento de contratos, valores atípicos, conflictos de interés, empresas de fachada, ventanas de licitación sospechosamente cortas, contratistas sancionados, contratación en Ley de Garantías, y más. Cada alerta cita la norma que la sustenta y se explica en lenguaje sencillo. Cada contrato tiene su **línea de tiempo** y una **ruta para actuar**: a quién pedirle explicaciones, dónde denunciar y cómo demandar, con las cartas ya escritas.
+Vigía descarga, analiza y califica contratos del Estado colombiano usando datos abiertos de [SECOP II (datos.gov.co)](https://www.datos.gov.co), detectando automáticamente **32 señales de alerta** que incluyen fraccionamiento de contratos, valores atípicos, conflictos de interés, empresas de fachada, ventanas de licitación sospechosamente cortas, contratistas sancionados, contratación en Ley de Garantías, y más. Cada alerta cita la norma que la sustenta y se explica en lenguaje sencillo. Cada contrato tiene su **línea de tiempo** y una **ruta para actuar**: a quién pedirle explicaciones, dónde denunciar y cómo demandar, con las cartas ya escritas.
 
 ---
 
@@ -41,7 +41,7 @@ En macOS o Linux: `python3 iniciar.py`. Opciones: `--sin-actualizar`, `--sin-nav
 | **Casos y denuncias** | Contratos con señales agrupados por entidad y contratista, con sus cartas, radicados y plazos (también en un calendario `.ics`) |
 | **Vigilancia** | Sigue una entidad, un contratista, un municipio, un departamento o una palabra y entérate de cada novedad |
 | **Revisar muchos** | Lee los documentos de muchos contratos seguidos y deja listas las denuncias |
-| **Estadísticas** | Contratos por mes, por modalidad y quiénes concentran más contratos en alerta |
+| **Estadísticas** | Contratos por mes, por modalidad, quiénes concentran más contratos en alerta y cuánto acierta lo que Vigía aprendió |
 | **Estado y respaldo** (al pie) | Qué funciona, qué falta y cómo arreglarlo; copia de seguridad de tu trabajo y cómo recuperarla |
 
 ### Al abrir un contrato
@@ -50,7 +50,7 @@ En macOS o Linux: `python3 iniciar.py`. Opciones: `--sin-actualizar`, `--sin-nav
 - **Qué puedo hacer**: la ruta paso a paso (ver abajo).
 - **Línea de tiempo**: qué pasó y cuándo, incluidos los cambios de valor y de plazo que Vigía haya visto.
 - **Comparar precio**: contratos parecidos y cuánto costaron. Orienta la pregunta; no prueba un sobrecosto.
-- **Documentos**: revisión automática de los estudios, pliegos, informes y demás archivos.
+- **Documentos**: todos los archivos que la entidad publicó, ordenados y con su enlace, y la revisión automática de los que descargues y subas.
 
 Desde ahí también se abre la **ficha** de la entidad o del contratista (cuánto contrata, con quién, quiénes comparten representante legal) y su **informe ciudadano en PDF**.
 
@@ -122,7 +122,7 @@ Buscar, denunciar y vigilar no necesita cuenta. El botón **Entrar**, arriba a l
 ```
 ├── Iniciar Vigia.bat              # ⭐ Doble clic para abrir Vigía en Windows
 ├── iniciar.py                     # Lo que hace el .bat: actualizar, instalar, encender y abrir el navegador
-├── analizar.py                    # Análisis masivo en un comando: descarga/importa → 30 señales → reportes CSV
+├── analizar.py                    # Análisis masivo en un comando: descarga/importa → 32 señales → reportes CSV
 ├── revisar.py                     # Revisión automática de los documentos de uno o muchos contratos
 ├── main.py                        # Descarga de contratos SECOP II (Socrata API)
 ├── estadisticas.py                # Consultas rápidas de verificación sobre la base local
@@ -138,7 +138,8 @@ Buscar, denunciar y vigilar no necesita cuenta. El botón **Entrar**, arriba a l
 │   ├── enrich_rues.py             # Datos de RUES (Cámara de Comercio)
 │   ├── importer.py                # Importación de CSV/JSON propios o exportados de datos.gov.co
 │   │   — Análisis
-│   ├── irregularity_engine.py     # Motor de detección: 30 señales + puntaje combinado
+│   ├── irregularity_engine.py     # Motor de detección: 32 señales + puntaje combinado
+│   ├── aprendizaje.py             # Modelos que aprenden de los contratos y se examinan solos
 │   ├── legal.py                   # Normas, documentos a pedir, autoridad y explicación sencilla de cada señal
 │   ├── expediente.py              # Expediente en vivo del contrato: línea de tiempo y señales
 │   ├── comparador.py              # ¿Cuánto costaron contratos parecidos?
@@ -153,7 +154,7 @@ Buscar, denunciar y vigilar no necesita cuenta. El botón **Entrar**, arriba a l
 │   ├── seguimiento.py             # Estado de cada caso, radicados, vencimientos y calendario
 │   ├── vigilados.py               # Lo que vigilas y sus novedades
 │   │   — Documentos
-│   ├── secop_docs.py              # Intento de descarga automática de documentos desde SECOP II
+│   ├── secop_docs.py              # Lista de archivos publicados de cada contrato y descarga, si SECOP II la permite
 │   ├── ocr.py                     # Lectura de documentos escaneados
 │   ├── revision.py                # Lee los documentos (PDF/Word/Excel/ZIP) y busca irregularidades
 │   ├── revision_gratis.py         # Análisis con IA gratuita
@@ -187,7 +188,7 @@ Buscar, denunciar y vigilar no necesita cuenta. El botón **Entrar**, arriba a l
 Vigía está pensado para que **no tengas que revisar contratos uno por uno**:
 
 1. **Descarga automática**: al arrancar la API, si la base está vacía descarga los últimos 30 días de SECOP II y los analiza. Luego repite la sincronización **cada 6 horas** (configurable con `VIGIA_AUTO_SYNC_HOURS`; `0` la apaga).
-2. **Análisis en lote**: las 30 señales recorren toda la base. Referencia: 14 segundos para 93.000 contratos reales.
+2. **Análisis en lote**: las 32 señales recorren toda la base. Referencia: 14 segundos para 93.000 contratos reales.
 3. **Puntaje combinado**: cada contrato recibe un puntaje 0–100 (`100·(1 − Π(1 − sᵢ/100))`), así muchas alertas leves no superan a una crítica.
 4. **Cola de revisión**: los contratos se ordenan por **prioridad = riesgo × log10(valor)**: primero lo que es riesgoso *y* caro.
 5. **Reportes listos para Excel**: CSV con separador `;` y la explicación de cada hallazgo.
@@ -321,7 +322,7 @@ Las quejas anónimas se tramitan cuando traen hechos concretos y pruebas (Ley 24
 
 ## 🔎 Revisión automática de los documentos del contrato
 
-Leer estudios previos, pliegos, evaluaciones e informes técnicos toma horas. Vigía lo hace por ti: abre cualquier contrato, entra a **Documentos**, sube los archivos que descargaste de SECOP II (PDF, Word, Excel o un ZIP con todo) o marca **«traerlos de SECOP II automáticamente»**, y recibes la lista de irregularidades con **la cita textual, el documento y la página**, la norma relacionada y la pregunta para hacerle a la entidad.
+Leer estudios previos, pliegos, evaluaciones e informes técnicos toma horas. Vigía lo hace por ti: abre cualquier contrato, entra a **Documentos**, abre y descarga los archivos de la lista (la entidad los publicó en SECOP II), súbelos (PDF, Word, Excel o un ZIP con todo) y recibes la lista de irregularidades con **la cita textual, el documento y la página**, la norma relacionada y la pregunta para hacerle a la entidad.
 
 Verificaciones automáticas (sin costo, sin internet):
 
@@ -378,7 +379,7 @@ python revisar.py --lote 50 --ia --denuncias                # los 50 de mayor ri
 python revisar.py --carpeta expedientes --paquete           # dejar cada expediente listo para claude.ai (gratis con tu plan)
 ```
 
-> La descarga automática desde SECOP II es **experimental**: SECOP puede pedir captcha o cambiar su página. Si falla, la pantalla lo dice y basta con subir los archivos descargados a mano. Las verificaciones automáticas buscan indicios en el texto: confirma cada cita en el documento original antes de usarla.
+> SECOP II comprueba que quien descarga sea una persona en un navegador y rechaza a los programas. Vigía no intenta saltarse esa comprobación: en la pestaña «Documentos» del contrato aparece la lista completa de archivos publicados, con su enlace; los abres, los descargas y los subes. La casilla para traerlos automáticamente sigue ahí por si SECOP II vuelve a permitirlo. Las verificaciones automáticas buscan indicios en el texto: confirma cada cita en el documento original antes de usarla.
 
 ## 🗂️ Seguimiento de casos
 
@@ -534,7 +535,7 @@ O accede a la documentación interactiva: **http://127.0.0.1:8001/docs**
 
 ---
 
-## 🔍 Señales de alerta (30 reglas)
+## 🔍 Señales de alerta (32 reglas)
 
 | ID | En palabras sencillas | Gravedad | Qué detecta |
 |----|-------|-----------|-------------|
@@ -566,10 +567,12 @@ O accede a la documentación interactiva: **http://127.0.0.1:8001/docs**
 | R24 | Creció casi la mitad de su valor | Media | El contrato vale hoy al menos 45 % más de lo adjudicado, sin que se vea superado el tope legal: indicio de mala planeación. *(necesita los procesos)* |
 | R25 | Quien lo supervisa también es contratista | Media | Quien figura como supervisor tenía a la firma un contrato de prestación de servicios vigente con la misma entidad (art. 83 Ley 1474 de 2011: la supervisión la ejerce la entidad; el contratista solo puede ser apoyo). |
 | R26 | Ya venció y sigue abierto | Media / Baja | Contrato de más de $500 millones que terminó hace más de 6 meses y sigue «en ejecución», sin liquidación registrada (art. 60 Ley 80; art. 11 Ley 1150). |
-| R27 | Le pagan al mes mucho más que a otros | Media | Prestación de servicios directa a una persona natural que paga al mes más de 4 veces la mediana de contratos similares de la misma entidad, y más de $15 millones mensuales. |
+| R27 | Le pagan al mes mucho más que a otros | Media | Prestación de servicios directa a una persona natural que paga al mes más de 4 veces la mediana de la misma entidad y más de $15 millones, o más del doble de lo que cobran personas con un objeto casi igual en el país. Si el pago es normal para ese trabajo (un médico especialista, por ejemplo), no se marca. *(aprende de los contratos)* |
 | R28 | Gana una y otra vez sin competencia | Alta / Media | El mismo proveedor ganó como único oferente 3 o más procesos de la misma entidad en 24 meses, por más de $100 millones en total. *(necesita los procesos)* |
 | R29 | Se contrató por urgencia, sin concurso | Media | Contrato directo de más de $100 millones por urgencia manifiesta: la contraloría debe revisar si la urgencia era real (arts. 42 y 43 Ley 80 de 1993). |
 | R30 | El valor parece mal escrito en SECOP | Media / Baja | El valor publicado es unas mil veces lo pagado, el presupuesto del proceso o cualquier otro contrato de la entidad: suele ser un error al escribirlo (ceros o decimales de más). No se suma en los totales ni se usa para acusar. |
+| R31 | Una obra o una compra firmada como servicios | Alta | Contrato directo con la causal de «servicios profesionales y de apoyo a la gestión» cuyo objeto describe una obra o una compra de bienes (art. 2 num. 4 lit. h Ley 1150 de 2007; art. 2.2.1.2.1.4.9 Decreto 1082 de 2015). *(aprende de los contratos)* |
+| R32 | Compró casi lo mismo dos veces en un mes | Alta | Dos o más contratos de mínima cuantía con el mismo proveedor en 30 días y objetos casi iguales, aunque cambien algunas palabras, que juntos superan la mínima cuantía de la entidad (art. 24 num. 8 Ley 80 de 1993). |
 
 La gravedad puede variar según el caso. Los procesos y los registros de sanciones se descargan solos con «Actualizar datos».
 
@@ -581,6 +584,8 @@ Ajustes hechos con contratos reales para no alarmar sin motivo:
 - **R12** solo suma contexto cuando es una compra, un seguro o un arriendo; en obra es crítica.
 - **R7** usa la mediana en vez del promedio, para que un valor extremo no distorsione la comparación.
 - **R5** distingue un desfase leve de un trabajo que empezó más de 30 días antes de firmar.
+- **R27** ya no marca a quien cobra lo normal para su trabajo: de 1.192 alertas en el país, 394 eran de pagos corrientes, casi todas de médicos especialistas.
+- **R32** no junta compras de cosas distintas, lotes de un mismo proceso ni gastos de dos jornadas electorales.
 - **R30** aparta los valores que parecen mal escritos en SECOP II: no se suman ni se usan para acusar.
 
 Revisión legal de las reglas (cada alerta muestra ahora su norma en el detalle del contrato):
@@ -591,6 +596,31 @@ Revisión legal de las reglas (cada alerta muestra ahora su norma en el detalle 
 - **R15** no se aplica a contratación directa ni a régimen especial; en mínima cuantía la ley exige solo un día hábil, y el oferente único está permitido (Decreto 1082, art. 2.2.1.1.2.2.6), por eso queda como indicio.
 - **R17** se dirige a la SIC (colusión: Decreto 2153 de 1992, art. 47 num. 9; art. 410A del Código Penal) y no a la Fiscalía de entrada.
 - **R19** reconoce todas las excepciones del art. 33 de la Ley 996 (la de «gastos inaplazables» fue declarada inexequible en la Sentencia C-1153 de 2005), incluye régimen especial e interadministrativos (Circular 006 de 2025 de Colombia Compra) y advierte que la urgencia manifiesta no es por sí sola una excepción.
+
+---
+
+## 🧠 Lo que Vigía aprende de los contratos
+
+`backend/aprendizaje.py` tiene tres modelos de aprendizaje automático (scikit-learn). Se entrenan de nuevo en cada análisis con los contratos de la base, sin claves ni servicios de pago, y nada sale del equipo.
+
+En los datos abiertos nadie marca qué contrato es corrupto, así que un modelo que «detecte corrupción» sería un invento. Cada uno aprende algo que sí se puede comprobar:
+
+| Modelo | Qué aprende | Dónde se ve | Examen con datos de todo el país (dic. 2026) |
+|---|---|---|---|
+| `objetos` | A leer el objeto y decir si es una obra, una compra o un servicio | R31 | 96 de cada 100 veces acierta al decir «obra» o «compra» |
+| `honorarios` | Cuánto se le paga al mes a una persona por un trabajo descrito así | R27 | 96 de cada 100 pagos quedan entre la mitad y el doble de lo calculado |
+| `un_oferente` | A qué procesos les llegará una sola oferta | «Abiertos hoy» | 91 de cada 100 avisos aciertan; sin el modelo serían 52 |
+
+Cómo se cuida la precisión:
+
+- **Examen con contratos nuevos.** Se aprende con el 70 % más antiguo, el umbral se escoge con el 15 % siguiente y la nota sale del 15 % más reciente, que el modelo no había visto.
+- **Si no aprueba, no se usa.** Con menos de 3.000 ejemplos, o por debajo del mínimo exigido, ese día no hay señales de ese modelo y la página lo dice.
+- **Con pruebas a la vista.** R27 muestra cuántos contratos parecidos hay y cuánto pagan; ningún contrato se calcula con un modelo que ya lo había visto a él o a su contratista.
+- **Con todo lo que las entidades registran, no con los adjuntos.** Usan el objeto completo, el valor, las fechas, la modalidad, la entidad y el lugar, cada modelo los que necesita. No abren los PDF: SECOP II no deja que un programa los descargue.
+- **Sin datos de las personas.** No ven el nombre, la cédula ni el género.
+- **Se probaron y se descartaron** predecir qué contratos se van a alargar (acertaba 4 de cada 10) y buscar competidores para los contratos firmados porque «no hay más proveedores» (comparaba cosas que no se parecían).
+
+La nota de cada modelo está en «Estadísticas» y en `/api/modelos`. `python backend/aprendizaje.py` los examina con tu base sin cambiar nada. Se apagan con `{"aprendizaje": false}` en el archivo de `VIGIA_RULES_CONFIG`. Sin scikit-learn, las demás señales siguen igual.
 
 ---
 
@@ -669,6 +699,8 @@ Varias alertas bajaron de severidad o quedaron como indicio porque la ley permit
 | GET | `/api/riesgo/proveedores` | Ranking de proveedores por riesgo |
 | GET | `/api/riesgo/entidades` | Ranking de entidades por riesgo |
 | GET | `/api/reglas` | Catálogo de reglas y alertas por regla |
+| GET | `/api/contratos/{id}/documentos` | Archivos que la entidad publicó del contrato, con su enlace (consulta datos.gov.co) |
+| GET | `/api/modelos` | Qué aprendió cada modelo, con cuántos contratos y cuánto acierta |
 | GET | `/api/export/contratos.csv` | Exportar contratos con hallazgos (filtros `nivel`, `regla`, `orden`) |
 | GET | `/api/export/proveedores.csv` / `entidades.csv` | Exportar rankings |
 | GET | `/api/casos` | Casos agrupados con solidez, resumen, autoridades y seguimiento (filtros `solidez_min`, `estado`: `activos`, `nuevo`, `en_curso`, `vencidos`, `descartado`, `todos`…) |

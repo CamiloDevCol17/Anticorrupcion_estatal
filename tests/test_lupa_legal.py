@@ -540,3 +540,32 @@ def test_migracion_de_esquema_rapida_y_sin_ciclos(tmp_path, capsys):
     assert "solo se hace una vez" in capsys.readouterr().out
     assert db.backfill_normalized(conn) == 0
     conn.close()
+
+
+def test_lista_de_documentos_del_contrato(monkeypatch):
+    import secop_docs
+    url = "https://community.secop.gov.co/Public/Archive/RetrieveFile/Index?DocumentId="
+    f = lambda i, nombre, contrato=None, **x: {"id_documento": str(i), "nombre_archivo": nombre, "proceso": "CO1.BDOS.1", "n_mero_de_contrato": contrato,  # noqa: E731
+                                               "tamanno_archivo": "10", "fecha_carga": f"2026-05-0{i}T00:00:00.000", "url_descarga_documento": {"url": url + str(i)}, **x}
+    pedidos = []
+
+    def consulta(_abrir, dataset, **p):
+        pedidos.append((dataset, p["where"]))
+        return [f(1, "ESTUDIOS PREVIOS.pdf"), f(2, "DGRG 2662.pdf", "C1"), f(2, "DGRG 2662.pdf", "C1"), f(3, "Contrato No 9.pdf", "C2"),
+                f(4, "malo.pdf", "C1", url_descarga_documento={"url": "javascript:alert(1)"})]
+    monkeypatch.setattr(expediente, "_consulta", consulta)
+    r = secop_docs.listar({"id_contrato": "C1", "proceso_de_compra": "CO1.BDOS.1"})
+    assert [(d["nombre"], d["tipo"], d["etapa"]) for d in r] == [("DGRG 2662.pdf", "otro", "contrato"), ("ESTUDIOS PREVIOS.pdf", "estudios_previos", "proceso")]
+    assert pedidos == [("dmgg-8hin", "n_mero_de_contrato='C1' OR proceso='CO1.BDOS.1'")]
+
+    class Sesion:
+        veces = 0
+
+        def get(self, *_a, **k):
+            Sesion.veces += 1
+            assert "Mozilla" not in k["headers"]["User-Agent"]  # no se hace pasar por un navegador
+            return type("R", (), {"status_code": 403})()
+    import requests
+    monkeypatch.setattr(requests, "Session", Sesion)
+    archivos, registro = secop_docs.buscar({"id_contrato": "C1", "proceso_de_compra": "CO1.BDOS.1"})
+    assert archivos == [] and Sesion.veces == 1 and registro[-1] == secop_docs.SOLO_NAVEGADOR

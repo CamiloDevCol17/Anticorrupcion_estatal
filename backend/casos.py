@@ -31,7 +31,7 @@ STRONG_RULES = [r for r, v in LEGAL.items() if v["solidez"] == "fuerte"]
 # supervisión ejercida por un contratista, oferente único reiterado).
 CASE_RULES = STRONG_RULES + ["R1_FRACCIONAMIENTO", "R17_REPRESENTANTE_COMPARTIDO", "R21_SANCIONADO_DESTITUCION",
                              "R22_MULTAS_REITERADAS", "R23_CONVENIO_PERIODO_ELECTORAL", "R25_SUPERVISOR_CONTRATISTA",
-                             "R28_OFERENTE_UNICO_REITERADO"]
+                             "R28_OFERENTE_UNICO_REITERADO", "R31_CAUSAL_NO_CORRESPONDE", "R32_COMPRA_PARTIDA"]
 AUTORIDAD_ORDEN = ["entidad", "contraloria", "procuraduria", "sic", "fiscalia"]
 # id de caso -> (entidad, proveedor_key), para abrir un caso sin recalcular todos
 _KEYS: dict[str, tuple[str | None, str]] = {}
