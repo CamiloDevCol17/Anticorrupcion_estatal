@@ -3,7 +3,7 @@
 // denuncia, lote y eventos. contrato.js y vistas.js se cargan antes.
 // =====================================================================
 
-window.VIGIA_JS_VERSION = "16"; // debe coincidir con index.html (detecta caché vieja)
+window.VIGIA_JS_VERSION = "17"; // debe coincidir con index.html (detecta caché vieja)
 
 let API_BASE = "http://127.0.0.1:8001";
 
@@ -544,6 +544,8 @@ function verCaptura(btn) {
   btn.textContent = "Ocultar pantallazo";
 }
 
+const ETAPA_LABEL = { planeacion: "planeación", seleccion: "selección", contratacion: "contratación", ejecucion: "ejecución", liquidacion: "liquidación" };
+
 function hallazgoHtml(h, rid) {
   const evid = (h.evidencia || [])
     .slice(0, 4)
@@ -564,7 +566,7 @@ function hallazgoHtml(h, rid) {
     .join("");
   return `
     <div class="alert-card alert-card--${SEV_CLASS[h.severidad] || "baja"}">
-      <div class="alert-card__header"><span class="alert-card__rule">${escapeHtml(h.titulo)}</span><span class="alert-card__score">${escapeHtml(h.severidad)}${h.etapa ? ` · ${escapeHtml(h.etapa)}` : ""}</span></div>
+      <div class="alert-card__header"><span class="alert-card__rule">${escapeHtml(h.titulo)}</span><span class="alert-card__score">${escapeHtml(h.severidad)}${h.etapa ? ` · ${escapeHtml(ETAPA_LABEL[h.etapa] || h.etapa)}` : ""}</span></div>
       <p class="alert-card__desc">${escapeHtml(h.detalle || h.descripcion || "")}</p>
       ${evid}
       ${h.norma ? `<p class="ruta__detalle"><em>Norma: ${escapeHtml(h.norma)}</em></p>` : ""}
@@ -1519,6 +1521,7 @@ async function loadIAEstado() {
   } catch (err) {
     state.iaEstado = state.iaEstado || null;
   }
+  IA.pintarInicio();
   const box = document.getElementById("ia-config");
   if (box) box.innerHTML = iaConfigHtml(state.iaEstado, false);
   const e = state.iaEstado;

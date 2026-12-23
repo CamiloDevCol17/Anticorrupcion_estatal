@@ -185,9 +185,13 @@ async function cargarDocumentos(panel, id) {
     <p class="nota">Se ordenan por el nombre que les puso la entidad. Si no ves un documento, puede estar con otro nombre o dentro de un ZIP.</p>`;
 }
 
-// En la versión de internet los documentos se abren en SECOP II: leerlos con la máquina solo se hace en tu computador.
+// En la versión de internet los documentos se abren en SECOP II y los lee la IA con la clave de cada persona (gemini.js).
 function documentosPublico(c) {
   return `<div data-solo-publico>
+      <div class="llamado">
+        <p><strong>No tienes que leerlos tú.</strong> La IA te dice cuáles importan y los lee completos, también los escaneados.</p>
+        <button type="button" class="btn btn--primary" data-abrir-tab="ia">Que los lea la IA</button>
+      </div>
       <h3>Qué mirar en ellos</h3>
       <ul>
         <li>Si el objeto dice con claridad qué se compra, cuánto y para cuándo.</li>
@@ -195,7 +199,6 @@ function documentosPublico(c) {
         <li>Si pidieron requisitos que solo una empresa podía cumplir.</li>
         <li>Si los informes y las fotos muestran que el trabajo sí se hizo.</li>
       </ul>
-      <p class="nota">La versión de Vigía para tu computador es gratis: descargas los archivos, se los das y los lee por ti, también los escaneados. <a class="link" data-repo href="https://github.com/CamiloDevCol17/Anticorrupcion_estatal" target="_blank" rel="noopener">Cómo instalarla ↗</a></p>
     </div>`;
 }
 
@@ -227,6 +230,7 @@ function contratoHtml(d, id) {
     <div data-tabs-root>
       <div class="tabs" role="tablist">
         <button type="button" role="tab" class="tabs__tab is-active" data-tab="pasa">Qué pasa</button>
+        <button type="button" role="tab" class="tabs__tab" data-solo-publico data-tab="ia">Análisis con IA</button>
         <button type="button" role="tab" class="tabs__tab tabs__tab--accion" data-tab="actuar">Qué puedo hacer</button>
         <button type="button" role="tab" class="tabs__tab" data-tab="historia">Línea de tiempo</button>
         <button type="button" role="tab" class="tabs__tab" data-tab="precio">Comparar precio</button>
@@ -240,6 +244,7 @@ function contratoHtml(d, id) {
                <p class="nota">Son indicios para revisar, no acusaciones. Un error al registrar los datos también puede causarlos.</p>`
             : `<p>Vigía no encontró señales de alerta en este contrato. Aun así puedes pedirle explicaciones a la entidad.</p>`
         }
+        <p data-solo-publico><button type="button" class="btn" data-abrir-tab="ia">Que la IA lo revise a fondo</button></p>
         ${cambiosHtml(d.cambios)}
         <div class="llamado">
           <p><strong>¿Quieres hacer algo con este contrato?</strong> Vigía te dice a quién pedirle explicaciones, dónde denunciar y cómo demandar.</p>
@@ -257,6 +262,7 @@ function contratoHtml(d, id) {
           ${d.rues ? dato("Registro mercantil", `Matrícula del ${escapeHtml(d.rues.fecha_matricula)}`, escapeHtml([d.rues.municipio_matricula, d.rues.estado_matricula].filter(Boolean).join(" · "))) : ""}
         </dl>
       </div>
+      <div data-pane="ia" data-cargar="ia" data-id="${escapeHtml(id)}" hidden></div>
       <div data-pane="actuar" data-cargar="ruta" data-id="${escapeHtml(id)}" hidden><p class="nota">Preparando tu ruta…</p></div>
       <div data-pane="historia" data-cargar="historia" data-id="${escapeHtml(id)}" hidden>
         <section class="expediente" data-expediente="${escapeHtml(id)}"><p class="nota"><span class="spinner"></span> Consultando la historia del contrato en SECOP II…</p></section>
@@ -307,7 +313,7 @@ function abrirPestana(tab) {
     p.hidden = p.dataset.pane !== tab.dataset.tab;
     if (p.hidden || !p.dataset.cargar || p.dataset.listo) return;
     p.dataset.listo = "1";
-    ({ ruta: cargarRuta, precio: cargarComparacion, documentos: cargarDocumentos, historia: (_p, id) => cargarExpediente(id) })[p.dataset.cargar](p, p.dataset.id);
+    ({ ruta: cargarRuta, precio: cargarComparacion, documentos: cargarDocumentos, ia: IA.abrirPanel, historia: (_p, id) => cargarExpediente(id) })[p.dataset.cargar](p, p.dataset.id);
   });
   if (state.ventana && raiz.parentElement && raiz.parentElement.id === "modal-body") state.ventana.pestana = tab.dataset.tab;
 }

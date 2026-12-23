@@ -287,6 +287,7 @@ function marcarBaseVacia(vacia) {
 }
 
 async function loadInicio() {
+  IA.pintarInicio();
   const poner = (id, v) => (document.getElementById(id).textContent = v);
   const [resumen, irr, lista, seg, nov, ab] = await Promise.allSettled([
     apiGet("/api/stats/summary"), apiGet("/api/stats/irregularidades"),

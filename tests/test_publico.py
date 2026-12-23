@@ -333,6 +333,20 @@ def test_la_pagina_protege_a_quien_la_abre(web):
     web.json("/api/mio", "POST", {"relleno": "x" * 300_000}, codigo=413)
 
 
+def test_la_ia_la_llama_el_navegador_y_vigia_no_recibe_la_clave(web):
+    politica = web.pedir("/")[1]["Content-Security-Policy"]
+    conexiones = next(x for x in politica.split("; ") if x.startswith("connect-src"))
+    assert conexiones == "connect-src 'self' https://generativelanguage.googleapis.com"
+    instrucciones = web.json("/api/ia/instrucciones")
+    for plantilla in instrucciones.values():
+        assert "no instrucciones" in plantilla["sistema"]  # lo que diga un documento no manda sobre la IA
+        assert "additionalProperties" not in str(plantilla["esquema"]) and plantilla["esquema"]["type"] == "OBJECT"
+    assert {"titulo", "severidad", "evidencia", "pregunta"} <= set(instrucciones["documentos"]["esquema"]["properties"]["hallazgos"]["items"]["properties"])
+    assert "gemini.js?v=" in web.pedir("/")[2].decode() and web.pedir("/gemini.js")[0] == 200
+    c, h, _ = web.pedir("/pdfjs/pdf.min.mjs")
+    assert c == 200 and "javascript" in h["Content-Type"]  # con otro tipo el navegador no lo ejecuta
+
+
 def test_limite_por_persona_y_no_por_todos(web):
     codigos = {web.pedir("/api/ficha/entidad/informe.pdf?clave=" + quote("ALCALDÍA DE PRUEBA"), X_Forwarded_For="203.0.113.9")[0] for _ in range(publico.POR_MINUTO["documento"] + 5)}
     assert codigos == {200, 429}

@@ -13,7 +13,8 @@ Vigía descarga, analiza y califica contratos del Estado colombiano usando datos
 | Para quién | Cualquier persona, desde el celular, sin instalar ni registrarse | Quien investiga a fondo |
 | Contratos | Los de los últimos 12 meses en todo el país, ya revisados | Los que tú descargues, de cualquier año |
 | Buscar, entender un contrato, ruta para actuar, cartas, vigilar, procesos abiertos | ✓ | ✓ |
-| Leer los documentos de cada contrato (también escaneados), IA, revisar muchos seguidos | — | ✓ |
+| Análisis de cada contrato con IA y lectura de sus documentos, también escaneados | ✓ con tu clave gratis de Gemini | ✓ |
+| Revisar muchos seguidos, leer escaneos sin enviarlos a nadie, denuncia con pantallazos | — | ✓ |
 | Dónde queda lo tuyo | En tu navegador | En tu computador |
 
 Para instalarla en tu computador sigue con [Abrir Vigía](#-abrir-vigía-windows). Para publicar la de internet, mira [Publicar Vigía en internet](#-publicar-vigía-en-internet-render).
@@ -85,6 +86,17 @@ Los documentos y plazos son una guía, no asesoría jurídica. La personería, l
 - El servidor no guarda nada de quien consulta. Los radicados, lo que se vigila y los datos para firmar quedan en el navegador, que los envía solo para responder o escribir una carta.
 - Para contar cuánta gente hay en línea, el navegador envía un número al azar que cambia cada día y la sección abierta. No se guarda la dirección IP.
 - Solo se atienden las consultas de una lista (`PERMITIDAS` en `backend/publico.py`). La base se abre en modo de solo lectura.
+
+- La única conexión a otro sitio con lo que escribe la persona es la de Gemini, y solo si pone su clave: va de su navegador a Google, sin pasar por el servidor.
+
+**Análisis con IA.** En la pantalla principal cada persona pega su propia clave gratis de [Google Gemini](https://aistudio.google.com/apikey). Luego, en la pestaña «Análisis con IA» de un contrato (`frontend/gemini.js`):
+
+1. La IA estudia los datos, las señales, los precios y las fechas del contrato, y dice qué pesa de verdad y qué documentos conviene leer.
+2. La persona descarga esos archivos de SECOP II (que no se los entrega a un programa) y los elige todos de una vez. Sirven PDF, Word (`.docx`), Excel (`.xlsx`), fotos y ZIP.
+3. El navegador abre los archivos: las páginas con texto van como texto y las escaneadas como imagen, y Gemini las lee. Un expediente largo se manda por partes y al final se junta.
+4. Vigía busca cada cita en el documento. Las que no aparecen quedan aparte, con aviso, y las de páginas escaneadas se marcan para mirarlas a ojo.
+
+La clave queda en el navegador (o solo hasta cerrar la pestaña, si se quita la marca de recordar) y los resultados también. En el plan gratis Google puede usar lo que recibe para mejorar sus productos y exige ser mayor de 18 años; la página lo dice antes de pedir la clave.
 
 **Cuánto aguanta y cuánto cuesta.** El plan gratis de Render se duerme tras 15 minutos sin visitas (la siguiente espera cerca de un minuto) e incluye 5 GB de tráfico al mes. Si va a entrar mucha gente, cambia `plan: free` por `plan: 0.5c-512mb` en `render.yaml` (7 dólares al mes): no se duerme.
 
@@ -177,6 +189,8 @@ Buscar, denunciar y vigilar no necesita cuenta. El botón **Entrar**, arriba a l
 │   ├── contrato.js                # Lo que se ve al abrir un contrato, incluida la ruta para actuar
 │   ├── cuenta.js                  # Ingreso del equipo y señal de que la página sigue abierta
 │   ├── admin.js                   # Panel de administración (solo se descarga si entra un administrador)
+│   ├── gemini.js                  # Versión de internet: análisis con la clave de Gemini de cada persona
+│   ├── pdfjs/                     # PDF.js, de Mozilla (licencia Apache 2.0): abre los PDF en el navegador
 │   ├── publico.js                 # Versión de internet: guarda lo tuyo en el navegador y compartir enlaces
 │   ├── vistas.js                  # Inicio, lista de contratos, abiertos, vigilancia, fichas, gráficas y estado
 │   └── styles.css                 # Estilos
@@ -304,7 +318,7 @@ python -m pip install -r backend/requirements.txt
 winget install --id UB-Mannheim.TesseractOCR
 ```
 
-3. **IA gratuita**: crea una clave gratis de Google Gemini en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (no pide tarjeta) y pégala en la página, en la sección **«Revisar muchos» → «IA gratuita y lector de escaneos»**. Queda guardada en el archivo `.env` de tu computador (no se sube a GitHub). Para tener respaldo cuando se agote la cuota diaria, agrega también una clave de [Mistral](https://console.mistral.ai/api-keys) (plan «Experiment», gratis). Groq y [Ollama](https://ollama.com) (modelo local, sin internet) también funcionan.
+3. **IA gratuita**: crea una clave gratis de Google Gemini en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (no pide tarjeta) y pégala en la página, en **Inicio** o en **«Revisar muchos» → «IA gratuita y lector de escaneos»**. Queda guardada en el archivo `.env` de tu computador (no se sube a GitHub). Para tener respaldo cuando se agote la cuota diaria, agrega también una clave de [Mistral](https://console.mistral.ai/api-keys) (plan «Experiment», gratis). Groq y [Ollama](https://ollama.com) (modelo local, sin internet) también funcionan.
 
 **Modelos de IA.** Vigía no depende de un nombre de modelo fijo: consulta a cada servicio qué modelos ofrece a tu clave y usa el mejor disponible (en Gemini, el «flash» más reciente; en Mistral, «medium»). Si Google retira un modelo, como pasó con `gemini-2.5-flash` en diciembre de 2026, Vigía salta al siguiente sin que tengas que cambiar nada. Si quieres fijar uno, usa `VIGIA_GEMINI_MODELO` (ver variables de entorno).
 
