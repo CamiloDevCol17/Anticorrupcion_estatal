@@ -228,6 +228,16 @@ def web(datos):
     assert publicar._huella_archivo(datos["carpeta"] / "p2" / "publica.db") == antes  # nadie pudo cambiar la base
 
 
+def test_que_tanto_acierta_vigia_es_publico(web):
+    """Con tan pocos contratos ningún modelo aprende: la página lo dice en vez de inventar señales."""
+    pytest.importorskip("sklearn")
+    m = web.json("/api/modelos")
+    assert m and all(not x["usado"] and x["motivo"] == "pocos_datos" for x in m)
+    assert "scikit-learn" not in (ROOT / "backend" / "requirements-publico.txt").read_text(encoding="utf-8")  # se aprende al preparar los datos
+    c, _, cuerpo = web.pedir("/api/contratos/NO.EXISTE.1/documentos")
+    assert c == 404 and "no encontrado" in cuerpo.decode()
+
+
 def test_lo_que_ve_la_gente(web):
     salud = web.json("/api/health")["datos"]
     n = salud["publicados"]

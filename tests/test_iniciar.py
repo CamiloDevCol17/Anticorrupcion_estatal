@@ -30,6 +30,19 @@ def test_no_instala_si_todo_esta_al_dia(tmp_path, monkeypatch):
     assert iniciar.instalar_librerias() and len(llamadas) == 1  # después no
 
 
+def test_lo_opcional_no_impide_abrir(tmp_path, monkeypatch, capsys):
+    """Si scikit-learn no se puede instalar en ese computador, Vigía instala lo demás y abre."""
+    monkeypatch.setattr(iniciar, "MARCA", tmp_path / "x" / "instalado.txt")
+    faltan, ordenes = [["fastapi", "scikit-learn"], ["scikit-learn"]], []
+    monkeypatch.setattr(iniciar, "paquetes_faltantes", lambda *_: faltan[min(len(ordenes) - 1, 1)] if ordenes else faltan[0])
+    monkeypatch.setattr(iniciar.subprocess, "run", lambda orden, **_: ordenes.append(orden) or subprocess.CompletedProcess(orden, 1))
+    assert iniciar.instalar_librerias()
+    assert len(ordenes) == 2 and any(x.startswith("fastapi") for x in ordenes[1]) and not any("scikit" in x for x in ordenes[1])
+    assert "Vigía abre igual" in capsys.readouterr().out
+    monkeypatch.setattr(iniciar, "paquetes_faltantes", lambda *_: ["fastapi"])
+    assert not iniciar.instalar_librerias()
+
+
 def test_actualizar_sin_internet_no_impide_abrir(monkeypatch, capsys):
     def lento(*a, **k):
         assert "--ff-only" in a[0] and k["env"]["GIT_TERMINAL_PROMPT"] == "0"

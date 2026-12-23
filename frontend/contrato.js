@@ -132,11 +132,15 @@ function errorVentana(turno, err) {
 
 const ORDEN_SOLIDEZ = { fuerte: 0, media: 1, debil: 2 };
 
+// Señales que salen de un modelo (aprendizaje.py): se dice, y se puede ver cuánto acierta
+const deModelo = (a) => a.rule_id === "R31_CAUSAL_NO_CORRESPONDE" || (a.rule_id === "R27_HONORARIOS_ATIPICOS" && /objeto muy parecido/.test(a.description));
+
 function senalHtml(a, nombres) {
   return `<article class="motivo motivo--${escapeHtml(a.solidez || "debil")}">
       <h4>${escapeHtml(a.titulo || a.rule_name)}</h4>
       <p class="motivo__dato">${escapeHtml(textoClaro(a.description, nombres))}</p>
       ${a.explicacion ? `<p class="motivo__exp">${escapeHtml(a.explicacion)}</p>` : ""}
+      ${deModelo(a) ? `<p class="nota">La encontró un programa que aprendió de los contratos del país: confírmala en los documentos. <button type="button" class="link-btn" data-ir="estadisticas" data-hasta="modelos">Cuánto acierta</button></p>` : ""}
       ${a.norma ? `<details><summary>Qué dice la ley</summary><p>${escapeHtml(a.norma)}</p></details>` : ""}
     </article>`;
 }
@@ -152,20 +156,46 @@ function cambiosHtml(cambios) {
       .join("")}</ul>`;
 }
 
-// En la versión de internet los documentos se abren en SECOP II: leerlos todos con la máquina solo se hace en tu computador.
+// Lo que más dice de un contrato va primero; el resto queda a un toque.
+const TIPOS_CLAVE = ["estudios_previos", "analisis_sector", "justificacion_directa", "idoneidad", "pliego", "evaluacion", "adjudicacion", "contrato", "modificacion", "informe_supervision", "acta_liquidacion"];
+
+async function cargarDocumentos(panel, id) {
+  const caja = panel.querySelector(".archivos");
+  caja.innerHTML = `<p class="nota"><span class="spinner"></span> Buscando los archivos en SECOP II…</p>`;
+  let r;
+  try {
+    r = await apiGet(`/api/contratos/${encodeURIComponent(id)}/documentos`);
+  } catch (err) {
+    delete panel.dataset.listo; // al volver a la pestaña se intenta de nuevo
+    caja.innerHTML = `<p class="nota">No se pudo traer la lista de archivos: ${escapeHtml(err.message)}.</p>`;
+    return;
+  }
+  if (!r.total) {
+    caja.innerHTML = `<p>Los datos abiertos no muestran archivos de este contrato. Pueden tardar unos días en aparecer: mira en SECOP II antes de sacar conclusiones.</p>`;
+    return;
+  }
+  const fila = (d) => `<li><a class="link" href="${urlSegura(d.url)}" target="_blank" rel="noopener">${escapeHtml(d.nombre)}</a>${d.fecha ? ` <span class="nota">${fmtDate(d.fecha)}</span>` : ""}</li>`;
+  const grupo = (t) => r.documentos.filter((d) => d.tipo === t);
+  const clave = TIPOS_CLAVE.filter((t) => grupo(t).length);
+  const resto = r.documentos.filter((d) => !TIPOS_CLAVE.includes(d.tipo));
+  caja.innerHTML = `
+    <p>La entidad publicó <strong>${fmtNum(r.total)} ${r.total === 1 ? "archivo" : "archivos"}</strong>. Toca uno para abrirlo en SECOP II.</p>
+    ${clave.map((t) => `<h4>${escapeHtml(r.tipos[t])}</h4><ul class="archivos__lista">${grupo(t).map(fila).join("")}</ul>`).join("")}
+    ${resto.length ? `<details class="plegable"${clave.length ? "" : " open"}><summary>${clave.length ? "Los demás archivos" : "Archivos"} (${fmtNum(resto.length)})</summary><ul class="archivos__lista">${resto.map(fila).join("")}</ul></details>` : ""}
+    <p class="nota">Se ordenan por el nombre que les puso la entidad. Si no ves un documento, puede estar con otro nombre o dentro de un ZIP.</p>`;
+}
+
+// En la versión de internet los documentos se abren en SECOP II: leerlos con la máquina solo se hace en tu computador.
 function documentosPublico(c) {
   return `<div data-solo-publico>
-      <h3>Lee tú los documentos</h3>
-      <p>Los estudios previos, el pliego, el contrato, las pólizas y los informes están en SECOP II y cualquiera puede abrirlos.</p>
-      ${enlaceSecop(c.urlproceso, "Abrir el expediente en SECOP II ↗")}
-      <h4>Qué mirar</h4>
+      <h3>Qué mirar en ellos</h3>
       <ul>
         <li>Si el objeto dice con claridad qué se compra, cuánto y para cuándo.</li>
         <li>De dónde salió el precio: los estudios previos deben explicarlo.</li>
         <li>Si pidieron requisitos que solo una empresa podía cumplir.</li>
         <li>Si los informes y las fotos muestran que el trabajo sí se hizo.</li>
       </ul>
-      <p class="nota">La versión de Vigía para tu computador es gratis y lee esos documentos por ti, también los escaneados. <a class="link" data-repo href="https://github.com/CamiloDevCol17/Anticorrupcion_estatal" target="_blank" rel="noopener">Cómo instalarla ↗</a></p>
+      <p class="nota">La versión de Vigía para tu computador es gratis: descargas los archivos, se los das y los lee por ti, también los escaneados. <a class="link" data-repo href="https://github.com/CamiloDevCol17/Anticorrupcion_estatal" target="_blank" rel="noopener">Cómo instalarla ↗</a></p>
     </div>`;
 }
 
@@ -232,11 +262,14 @@ function contratoHtml(d, id) {
         <section class="expediente" data-expediente="${escapeHtml(id)}"><p class="nota"><span class="spinner"></span> Consultando la historia del contrato en SECOP II…</p></section>
       </div>
       <div data-pane="precio" data-cargar="precio" data-id="${escapeHtml(id)}" hidden><p class="nota"><span class="spinner"></span> Buscando contratos parecidos…</p></div>
-      <div data-pane="documentos" hidden>
+      <div data-pane="documentos" data-cargar="documentos" data-id="${escapeHtml(id)}" hidden>
+        <h3>Documentos del contrato</h3>
+        <div class="archivos" aria-live="polite"></div>
+        <p>${enlaceSecop(c.urlproceso, "Ver el proceso completo en SECOP II ↗")}</p>
         ${documentosPublico(c)}
         <div data-solo-local>
         <h3>Vigía lee los documentos por ti</h3>
-        <p>Trae de SECOP II los estudios previos, el pliego, el contrato, las pólizas y los informes, o súbelos tú. Vigía los lee, también los escaneados, y te muestra lo que no cuadra con la cita y la página.</p>
+        <p>Descarga los que te interesen de la lista de arriba y súbelos aquí. Vigía los lee, también los escaneados, y te muestra lo que no cuadra con la cita y la página.</p>
         <button type="button" class="btn btn--primary" data-revisar="${escapeHtml(id)}">Revisar los documentos</button>
         <p class="nota">Lo que encuentre se agrega a las cartas y a la denuncia de este contrato.</p>
         </div>
@@ -274,7 +307,7 @@ function abrirPestana(tab) {
     p.hidden = p.dataset.pane !== tab.dataset.tab;
     if (p.hidden || !p.dataset.cargar || p.dataset.listo) return;
     p.dataset.listo = "1";
-    ({ ruta: cargarRuta, precio: cargarComparacion, historia: (_p, id) => cargarExpediente(id) })[p.dataset.cargar](p, p.dataset.id);
+    ({ ruta: cargarRuta, precio: cargarComparacion, documentos: cargarDocumentos, historia: (_p, id) => cargarExpediente(id) })[p.dataset.cargar](p, p.dataset.id);
   });
   if (state.ventana && raiz.parentElement && raiz.parentElement.id === "modal-body") state.ventana.pestana = tab.dataset.tab;
 }

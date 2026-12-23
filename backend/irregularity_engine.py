@@ -32,6 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import aprendizaje
 import db
 import legal
 
@@ -182,7 +183,7 @@ RULES: dict[str, dict[str, Any]] = {
     },
     "R27_HONORARIOS_ATIPICOS": {
         "nombre": "Pago mensual atípico a persona natural",
-        "descripcion": "Prestación de servicios directa a una persona natural que paga al mes más de 4 veces la mediana de contratos similares de la misma entidad, y más de $15 millones mensuales.",
+        "descripcion": "Prestación de servicios directa a una persona natural que paga al mes más de 4 veces la mediana de la misma entidad y más de $15 millones, o más del doble de lo que cobran personas con un objeto casi igual en el país. Si Vigía calcula que ese pago es normal para ese trabajo, no se marca.",
         "requiere": None,
     },
     "R28_OFERENTE_UNICO_REITERADO": {
@@ -198,6 +199,16 @@ RULES: dict[str, dict[str, Any]] = {
     "R30_VALOR_POR_CONFIRMAR": {
         "nombre": "Valor por confirmar",
         "descripcion": "El valor publicado es unas mil veces lo pagado, el presupuesto del proceso o cualquier otro contrato de la entidad: suele ser un error al escribirlo (ceros o decimales de más). No se suma en los totales ni se usa para acusar.",
+        "requiere": None,
+    },
+    "R31_CAUSAL_NO_CORRESPONDE": {
+        "nombre": "Obra o compra contratada como servicios profesionales",
+        "descripcion": "Contrato directo firmado con la causal de «servicios profesionales y de apoyo a la gestión», pero el objeto describe una obra o una compra de bienes, que se eligen por convocatoria. Lo detecta un modelo que aprendió a leer objetos de contratos.",
+        "requiere": None,
+    },
+    "R32_COMPRA_PARTIDA": {
+        "nombre": "Compra casi igual partida en mínima cuantía",
+        "descripcion": "Dos o más contratos de mínima cuantía con el mismo proveedor en 30 días y objetos casi iguales, aunque cambien algunas palabras, que juntos superan la mínima cuantía de la entidad.",
         "requiere": None,
     },
 }
@@ -232,6 +243,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "vencido_dias": 183,
     "honorarios_veces_mediana": 4,
     "honorarios_minimo_mensual": 15_000_000,
+    "aprendizaje": True,  # modelos que aprenden de los contratos (aprendizaje.py); sin ellos las demás reglas siguen igual
+    "compra_partida_parecido": 0.85,
 }
 
 DIRECTA = ("contratación directa", "contratacion directa", "contratación directa (con ofertas)")
@@ -1299,14 +1312,29 @@ class IrregularityEngine:
             out.append(self._alert(r[0], "R26_VENCIDO_SIN_CERRAR", sev, score, texto))
         return out
 
+    def _aprender(self, conn, clave: str, fn: Callable, vacio: Any) -> Any:
+        """Ejecuta un modelo de aprendizaje.py y guarda su ficha (con cuántos contratos aprendió y cuánto acierta).
+        Si no se puede (falta scikit-learn, hay pocos contratos o algo falla), las reglas siguen sin él."""
+        if not self.config.get("aprendizaje", True) or not aprendizaje.disponible():
+            return vacio
+        try:
+            r, ficha = fn(conn)
+        except Exception as exc:  # noqa: BLE001
+            aprendizaje.log.warning("El modelo %s no se pudo usar: %s", clave, exc)
+            return vacio
+        self.context.setdefault("fichas", {})[clave] = ficha
+        return r
+
     def _check_rule_27(self, conn):
-        """Pago mensual de prestación de servicios a personas naturales, frente a la mediana de la entidad."""
+        """Pago mensual de prestación de servicios a personas naturales: frente a la mediana de la entidad y frente a lo que se paga
+        en el país por un trabajo descrito igual (aprendizaje.honorarios)."""
         veces_min = float(self.config.get("honorarios_veces_mediana", 4))
         minimo = float(self.config.get("honorarios_minimo_mensual", 15_000_000))
-        out = []
+        calculo = self._aprender(conn, "honorarios", aprendizaje.honorarios, {})
+        out, normales = [], 0
         rows = self._stream(
             conn,
-            f"""SELECT id_contrato, nombre_entidad, valor_del_contrato v, fecha_inicio i, fecha_fin f, orden_entidad orden
+            f"""SELECT id_contrato, nombre_entidad, valor_del_contrato v, fecha_inicio i, fecha_fin f, objeto_del_contrato o
                 FROM contratos
                 WHERE valor_del_contrato > 0 AND fecha_inicio IS NOT NULL AND fecha_fin > fecha_inicio
                   AND lower(tipo_de_contrato) LIKE 'prestaci%n de servicios'
@@ -1322,15 +1350,123 @@ class IrregularityEngine:
                 dias = (b - a).days + 1 if a and b else 0
                 if dias >= 28:  # con menos de un mes no hay «pago mensual» comparable
                     items.append((r["v"] / (dias / 30.4), r))
-            if len(items) < 20:
-                continue
-            mediana = _median(sorted(x[0] for x in items))
+            mediana = _median(sorted(x[0] for x in items)) if len(items) >= 20 else None
             for mensual, r in items:
-                if mensual > veces_min * mediana and mensual > minimo:
-                    out.append(self._alert(
-                        r["id_contrato"], "R27_HONORARIOS_ATIPICOS", "media", 10,
-                        f"Equivale a {_money(mensual)} al mes: {mensual / mediana:.1f} veces la mediana de {_money(mediana)} "
-                        f"de los {len(items)} contratos de servicios con personas naturales de la entidad."))
+                c = calculo.get(r["id_contrato"])
+                alto = bool(mediana) and mensual > veces_min * mediana and mensual > minimo
+                if alto and c and mensual < 2 * c["esperado"]:
+                    normales += 1  # caro para la entidad, pero normal para ese trabajo (p. ej. un médico especialista)
+                    continue
+                # Casi todos los que hacen lo mismo cobran menos de la mitad.
+                parecidos = c and c["parecidos"] >= 10 and mensual >= aprendizaje.VECES_ESPERADO * c["esperado"] and mensual >= 2 * c["alto"]
+                if not alto and not (parecidos and not aprendizaje.PAGO_VARIABLE.search(aprendizaje.texto(r["o"]))):
+                    continue
+                partes = [f"Equivale a {_money(mensual)} al mes"]
+                if alto:
+                    veces = mensual / mediana
+                    partes.append(f"{_miles(veces) if veces >= 10 else f'{veces:.1f}'.replace('.', ',')} veces la mediana de {_money(mediana)} de los {_miles(len(items))} contratos de servicios con "
+                                  "personas naturales de la entidad")
+                texto = ": ".join(partes) + "."
+                if parecidos:
+                    texto += (f" En {c['parecidos']} contratos de otras personas con un objeto muy parecido, lo usual es {_money(round(c['mediana'], -5))} "
+                              f"al mes y 9 de cada 10 no pasan de {_money(round(c['alto'], -5))}.")
+                if mensual >= 20 * (mediana or c["esperado"]):
+                    texto += " Una diferencia tan grande también puede ser un valor mal escrito en SECOP II: confírmalo en el contrato."
+                out.append(self._alert(r["id_contrato"], "R27_HONORARIOS_ATIPICOS", "media", 15 if alto and parecidos else 10, texto))
+        if "honorarios" in self.context.get("fichas", {}):
+            self.context["fichas"]["honorarios"].update(senales=len(out), normales=normales)
+        return out
+
+    def _check_rule_31(self, conn):
+        """Obras y compras firmadas como «servicios profesionales y de apoyo a la gestión» (aprendizaje.objetos_que_no_corresponden)."""
+        out = []
+        for x in self._aprender(conn, "objetos", aprendizaje.objetos_que_no_corresponden, []):
+            que = "una obra" if x["clase"] == "obra" else "una compra de bienes"
+            out.append(self._alert(
+                x["id_contrato"], "R31_CAUSAL_NO_CORRESPONDE", "alta", 30 if (x["valor"] or 0) >= 100_000_000 else 22,
+                f"Se contrató sin concurso como «servicios profesionales y apoyo a la gestión», pero el objeto describe {que}: "
+                f"«{x['objeto'][:160].strip()}{'…' if len(x['objeto']) > 160 else ''}». Valor: {_money(x['valor'])}."))
+        return out
+
+    def _check_rule_32(self, conn):
+        """Compras de mínima cuantía casi iguales al mismo proveedor en 30 días. Complementa R1 (4 o más contratos) y R20 (3 o más
+        objetos idénticos): aquí bastan dos y el texto puede cambiar."""
+        parecido_min = float(self.config.get("compra_partida_parecido", 0.85))
+        por_entidad: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        frecuencia: dict[str, int] = defaultdict(int)
+        total = 0
+        for r in self._stream(
+            conn,
+            f"""SELECT id_contrato, nombre_entidad, proveedor_key k, objeto_del_contrato o, valor_del_contrato v, substr(fecha_de_firma,1,10) f, proceso_de_compra p
+                FROM contratos WHERE lower(modalidad_de_contratacion) IN ({','.join('?' * len(MINIMA))}) AND length(objeto_del_contrato) > 25
+                  AND valor_del_contrato > 0 AND proveedor_key IS NOT NULL AND fecha_de_firma IS NOT NULL ORDER BY f""", MINIMA):
+            f = _d(r["f"])
+            if not f:
+                continue
+            palabras = frozenset(w for w in aprendizaje.texto(r["o"], 500).split() if len(w) > 2)
+            for w in palabras:
+                frecuencia[w] += 1
+            total += 1
+            por_entidad[r["nombre_entidad"]].append({"id": r["id_contrato"], "k": r["k"], "v": r["v"], "f": f, "p": r["p"], "w": palabras,
+                                                   "inicio": set(aprendizaje.inicio(r["o"], 8)), "cosa": aprendizaje.que_se_compra(r["o"])})
+        lugares = {w for (d,) in conn.execute("SELECT DISTINCT departamento FROM contratos WHERE departamento IS NOT NULL")
+                   for w in aprendizaje.texto(d).split() if len(w) > 3}
+        out = []
+        for contratos in por_entidad.values():
+            grupos: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for c in contratos:
+                grupos[c["k"]].append(c)
+            grupos = {k: g for k, g in grupos.items() if len(g) > 1}
+            if not grupos:
+                continue
+            # Lo que se repite en casi todos los contratos de la entidad (su nombre, frases de cajón) no dice nada.
+            propias: dict[str, int] = defaultdict(int)
+            for c in contratos:
+                for w in c["w"]:
+                    propias[w] += 1
+            n = len(contratos)
+
+            def peso(w: str) -> float:
+                general = math.log(total / frecuencia[w]) + 1
+                return general * max(0.0, math.log((n + 1) / (propias[w] + 0.5))) if n >= 8 else general
+
+            mayor = max(c["v"] for c in contratos)
+            for g in grupos.values():
+                usados: set[str] = set()
+                for i, c in enumerate(g):
+                    if c["id"] in usados:
+                        continue
+                    juntos, procesos = [c], {c["p"]}
+                    for o in g[i + 1:]:
+                        if (o["f"] - c["f"]).days > 30:
+                            break
+                        if o["id"] in usados or (o["p"] and o["p"] in procesos):  # lotes de un mismo proceso
+                            continue
+                        distintas = c["w"] ^ o["w"]
+                        if (c["w"] | o["w"]) & {"vuelta", "elecciones", "electoral", "electorales"} or distintas & lugares:
+                            continue  # dos jornadas electorales o dos departamentos distintos
+                        if (c["cosa"] not in o["inicio"] or o["cosa"] not in c["inicio"]
+                                or len(c["inicio"] & o["inicio"]) < 0.6 * len(c["inicio"] | o["inicio"])):
+                            continue  # comparten las frases de cajón, pero compran cosas distintas
+                        en_comun = sum(peso(w) ** 2 for w in c["w"] & o["w"])
+                        norma = math.sqrt(sum(peso(w) ** 2 for w in c["w"]) * sum(peso(w) ** 2 for w in o["w"]))
+                        if norma and en_comun / norma >= parecido_min:
+                            juntos.append(o)
+                            procesos.add(o["p"])
+                    suma = sum(x["v"] for x in juntos)
+                    if len(juntos) < 2 or suma <= 1.05 * max(mayor, 28 * smmlv(self.config, c["f"].year)):
+                        continue  # juntos también cabían en una mínima cuantía de la entidad
+                    usados |= {x["id"] for x in juntos}
+                    if len(juntos) >= 4 or (len(juntos) >= 3 and len({x["w"] for x in juntos}) == 1):
+                        continue  # ya lo marcan R1 o R20
+                    dias = (juntos[-1]["f"] - c["f"]).days
+                    for x in juntos:
+                        otros = ", ".join(f"{o['id']} ({_money(o['v'])})" for o in juntos if o is not x)
+                        out.append(self._alert(
+                            x["id"], "R32_COMPRA_PARTIDA", "alta", 22,
+                            f"El mismo proveedor recibió {len(juntos)} contratos de mínima cuantía casi iguales "
+                            f"{'el mismo día' if dias == 0 else f'en {dias} día' + ('s' if dias > 1 else '')}: este y {otros}. Suman {_money(suma)}, "
+                            f"más que la mínima cuantía más alta que ha usado la entidad ({_money(mayor)})."))
         return out
 
     def _check_rule_28(self, conn):
@@ -1403,6 +1539,7 @@ class IrregularityEngine:
             ("R25_SUPERVISOR_CONTRATISTA", self._check_rule_25), ("R26_VENCIDO_SIN_CERRAR", self._check_rule_26),
             ("R27_HONORARIOS_ATIPICOS", self._check_rule_27), ("R28_OFERENTE_UNICO_REITERADO", self._check_rule_28),
             ("R29_URGENCIA_MANIFIESTA", self._check_rule_29), (R_VALOR_DUDOSO, self._check_rule_30),
+            ("R31_CAUSAL_NO_CORRESPONDE", self._check_rule_31), ("R32_COMPRA_PARTIDA", self._check_rule_32),
         ]
         return [(rid, fn) for rid, fn in mapping if self._rule_enabled(rid)]
 
@@ -1466,6 +1603,8 @@ class IrregularityEngine:
                 "INSERT INTO alertas (id_contrato, rule_id, severity, score, description, created_at) VALUES (:id_contrato, :rule_id, :severity, :score, :description, '" + now + "')",
                 alerts,
             )
+            for clave, ficha in self.context.pop("fichas", {}).items():
+                aprendizaje.guardar_ficha(conn, clave, ficha)
             conn.executemany(
                 "INSERT INTO risk_scores (id_contrato, total_score, risk_level, alert_count, updated_at, priority, rules) VALUES (?,?,?,?,?,?,?)",
                 risk_rows,

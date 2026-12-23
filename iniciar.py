@@ -33,6 +33,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent
 BACKEND = RAIZ / "backend"
 REQUISITOS = BACKEND / "requirements.txt"
+OPCIONALES = {"scikit-learn"}  # sin ella Vigía funciona igual, solo que sin los modelos que aprenden de los contratos
 MARCA = Path.home() / ".vigia" / "instalado.txt"
 PUERTO = 8001
 ESPERA = 180  # segundos: la primera vez tras una actualización puede reorganizar la base
@@ -86,6 +87,14 @@ def instalar_librerias() -> bool:
     r = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-r", str(REQUISITOS)])
     importlib.invalidate_caches()
     siguen = paquetes_faltantes()
+    if set(siguen) - OPCIONALES and set(siguen) & OPCIONALES:  # pip instala todo o nada: que lo opcional no impida abrir Vigía
+        necesarios = [x for x in (ln.split("#")[0].strip() for ln in REQUISITOS.read_text(encoding="utf-8").splitlines()) if x and re.split(r"[\[<>=!~;\s]", x)[0] not in OPCIONALES]
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *necesarios])
+        importlib.invalidate_caches()
+        siguen = paquetes_faltantes()
+    if siguen and not set(siguen) - OPCIONALES:
+        decir(f"No se pudo instalar {', '.join(siguen)}: Vigía abre igual, sin las señales que aprende de los contratos.")
+        return True
     if siguen:
         decir(f"No se pudieron instalar: {', '.join(siguen)}. Revisa tu internet y vuelve a intentarlo.")
         return False

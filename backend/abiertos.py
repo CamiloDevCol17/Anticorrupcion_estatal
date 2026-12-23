@@ -24,6 +24,7 @@ import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
+import aprendizaje
 import db
 from casos import festivos_colombia, sumar_dias_habiles
 from comparador import _palabras
@@ -311,10 +312,38 @@ def _primeras_publicaciones(crudos: list[dict[str, Any]], filas: list[dict[str, 
     poner()
 
 
+def _pronosticar(conn: sqlite3.Connection, filas: list[dict[str, Any]]) -> tuple[dict[str, float], dict[str, Any]]:
+    """Procesos a los que probablemente les llegará una sola oferta (aprendizaje.un_oferente). Si no se puede calcular, ninguno."""
+    if not aprendizaje.disponible():
+        return {}, {}
+    try:
+        prob, ficha = aprendizaje.un_oferente(conn, filas)
+        aprendizaje.guardar_ficha(conn, "un_oferente", ficha)
+        return prob, ficha
+    except Exception as exc:  # noqa: BLE001
+        log.warning("No se pudo calcular a qué procesos les llegará una sola oferta: %s", exc)
+        return {}, {}
+
+
+def _agregar_pronostico(lista: list[dict[str, Any]], prob: float, ficha: dict[str, Any]) -> list[dict[str, Any]]:
+    """Una sola señal sobre la falta de competencia: si ya se sabe que siempre gana el mismo, basta con esa."""
+    if any(s["codigo"] == "SIEMPRE_EL_MISMO" for s in lista):
+        return lista
+    entidad = next((s for s in lista if s["codigo"] == "ENTIDAD_SIN_COMPETENCIA"), None)
+    detalle = (f"Por su objeto, su valor, el lugar y la historia de la entidad, hay {round(prob * 100)} % de probabilidad de que participe un solo "
+               f"proponente. Cuando Vigía avisa esto, acierta {round(ficha['acierto'] * 100)} de cada 100 veces.")
+    s = _s("PRONOSTICO_UNA_OFERTA", 12, "Es probable que llegue una sola oferta", f"{detalle} {entidad['detalle']}" if entidad else detalle,
+           "¿Qué hará la entidad para que participen más proponentes y qué requisitos de este proceso podrían estar limitándolos?", "seleccion")
+    return sorted([x for x in lista if x is not entidad] + [s], key=lambda x: -x["puntos"])
+
+
 def recalcular(conn: sqlite3.Connection, filas: list[dict[str, Any]], sin_plazo: bool = False) -> None:
     historia = _historia(conn, {f["nit_entidad"] for f in filas if f["nit_entidad"]})
+    prob, ficha = _pronosticar(conn, filas)
     for f in filas:
         lista, anterior = senales(f, historia.get(f["nit_entidad"] or ""))
+        if f["id_proceso"] in prob:
+            lista = _agregar_pronostico(lista, prob[f["id_proceso"]], ficha)
         if sin_plazo:  # sin la fecha de la primera publicación no se puede afirmar que dieron poco tiempo
             lista = [s for s in lista if s["codigo"] != "PLAZO_CORTO"]
         f["puntaje"] = min(100, sum(s["puntos"] for s in lista))

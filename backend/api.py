@@ -60,6 +60,7 @@ from pydantic import BaseModel  # noqa: E402
 
 import abiertos  # noqa: E402
 import al_dia  # noqa: E402
+import aprendizaje  # noqa: E402
 import capturas  # noqa: E402
 import casos  # noqa: E402
 import comparador  # noqa: E402
@@ -658,6 +659,27 @@ def expediente_contrato(id_contrato: str, refrescar: bool = Query(False, descrip
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+_NUMERO_PERSONAL = re.compile(r"(?<![\d.])(?:\d{1,3}(?:\.\d{3}){2,3}|\d{7,11})(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+@app.get("/api/contratos/{id_contrato}/documentos")
+def documentos_contrato(id_contrato: str) -> dict[str, Any]:
+    """Archivos que la entidad publicó en SECOP II sobre el contrato, con el enlace para abrir cada uno."""
+    with get_db() as conn:
+        r = conn.execute("SELECT id_contrato, proceso_de_compra FROM contratos WHERE id_contrato = ?", (id_contrato,)).fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Contrato no encontrado")
+    try:
+        lista = secop_docs.listar(dict(r))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail="datos.gov.co no respondió; inténtalo en un momento") from exc
+    if db.SOLO_LECTURA:  # algunos archivos llevan en el nombre la cédula de alguien; el número del contrato sí se deja
+        propios = set(re.findall(r"\d{7,}", f"{r['id_contrato']} {r['proceso_de_compra']}"))
+        for d in lista:
+            d["nombre"] = _NUMERO_PERSONAL.sub(lambda m: m[0] if m[0] in propios else "[número oculto]", d["nombre"])
+    return {"id_contrato": id_contrato, "total": len(lista), "documentos": lista, "tipos": revision.TIPO_NOMBRE}
+
+
 @app.get("/api/registros")
 def estado_registros() -> dict[str, Any]:
     """Estado de los registros de sanciones (SIRI de la Procuraduría y multas SECOP) usados por R21 y R22."""
@@ -702,6 +724,13 @@ def list_reglas() -> list[dict[str, Any]]:
         {"id": rid, **meta, "sencillo": SENCILLO.get(rid, meta["nombre"]), "solidez": LEGAL.get(rid, {}).get("solidez"), "activa": irregularity_engine._rule_enabled(rid), "alertas": counts.get(rid, 0)}
         for rid, meta in RULES.items()
     ]
+
+
+@app.get("/api/modelos")
+def list_modelos() -> list[dict[str, Any]]:
+    """Qué aprendió Vigía de los contratos, con cuántos y cuánto acierta en los que no había visto."""
+    with get_db() as conn:
+        return aprendizaje.fichas(conn)
 
 
 @app.post("/api/scan/run")

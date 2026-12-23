@@ -321,7 +321,7 @@ def limpiar(origen: Path, destino: Path) -> None:
     d.executemany("INSERT INTO risk_scores (id_contrato, total_score, risk_level, alert_count, priority, rules) VALUES (?,?,?,?,?,?)",
                   (tuple(r) for r in o.execute("SELECT id_contrato, total_score, risk_level, alert_count, priority, rules FROM risk_scores")))
     for tabla, donde in (("procesos", ""), ("procesos_abiertos", ""), ("abiertos_estado", ""), ("scan_runs", "WHERE status = 'ok'"),
-                         ("reg_meta", "WHERE nombre = 'multas'"),
+                         ("modelos", ""), ("reg_meta", "WHERE nombre = 'multas'"),
                          ("reg_multas", "")):
         _copiar(o, d, tabla, donde)
     # Las sanciones de personas no se publican por cédula: la señal ya aparece en cada contrato.
@@ -382,7 +382,7 @@ def exportar(limpia: Path, destino: Path) -> int:
     o.close()
     for tabla in ("contratos", "alertas", "risk_scores"):
         d.execute(f"INSERT INTO main.{tabla} SELECT t.* FROM l.{tabla} t WHERE t.id_contrato IN (SELECT id_contrato FROM elegidos) ORDER BY t.rowid")
-    for tabla in ("procesos", "procesos_abiertos", "abiertos_estado", "scan_runs", "reg_meta", "reg_multas", "respuestas", "datos_publicos"):
+    for tabla in ("procesos", "procesos_abiertos", "abiertos_estado", "scan_runs", "modelos", "reg_meta", "reg_multas", "respuestas", "datos_publicos"):
         creada = d.execute("SELECT sql FROM l.sqlite_master WHERE type = 'table' AND name = ?", (tabla,)).fetchone()
         if creada:
             d.execute(creada[0])

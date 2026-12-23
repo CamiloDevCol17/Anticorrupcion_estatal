@@ -1,17 +1,13 @@
 """
-secop_docs.py — Intento de descarga automática de los documentos de un proceso.
+secop_docs.py — Documentos publicados de un contrato: la lista y, si SECOP II lo permite, los archivos.
 
-Es un intento de mejor esfuerzo, con dos fuentes:
+  1. `listar`: qué archivos publicó la entidad, según el conjunto de datos abiertos de SECOP II en
+     datos.gov.co (VIGIA_DOCS_DATASET, por defecto dmgg-8hin). Es la lista que se ve en el contrato.
+  2. `buscar`: además intenta descargarlos, o encontrarlos en la página pública del proceso.
 
-  1. El conjunto de datos abiertos de archivos de SECOP II en datos.gov.co
-     (VIGIA_DOCS_DATASET, por defecto dmgg-8hin). Se busca por el número de
-     proceso y se toman las columnas que contengan enlaces de descarga.
-  2. La página pública del proceso (urlproceso): se buscan los enlaces
-     «RetrieveFile» de los documentos publicados.
-
-SECOP II puede pedir captcha, cambiar su página o limitar descargas; en ese caso
-la función lo informa y el usuario sube los archivos que descargue a mano.
-Nunca lanza excepción: devuelve lo que logró y un registro de lo que pasó.
+SECOP II comprueba que quien descarga sea una persona en un navegador. Vigía no intenta saltarse esa
+comprobación: lo informa y el usuario sube los archivos que descargue a mano.
+`buscar` nunca lanza excepción: devuelve lo que logró y un registro de lo que pasó.
 """
 
 from __future__ import annotations
@@ -22,10 +18,15 @@ import re
 from typing import Any
 from urllib.parse import unquote, urljoin
 
+import expediente
+import revision
+
 DATASET = os.environ.get("VIGIA_DOCS_DATASET", "dmgg-8hin")
 MAX_DOCS = int(os.environ.get("VIGIA_DOCS_MAX", "30"))
 MAX_BYTES = 40 * 1024 * 1024
-UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36 Vigia"}
+UA = {"User-Agent": "VigiaAnticorrupcion/2.0"}  # se presenta como lo que es: un programa
+SOLO_NAVEGADOR = ("SECOP II comprueba que haya una persona navegando y no le entrega los archivos a un programa. "
+                  "Ábrelos desde la lista de documentos del contrato, descárgalos y súbelos aquí: Vigía los lee igual.")
 _RETRIEVE = re.compile(r"""(?:https?://[^"'\s<>]*?)?/Public/Archive/RetrieveFile/Index\?[^"'\s<>]*DocumentId=\d+[^"'\s<>]*""", re.I)
 
 
@@ -40,6 +41,9 @@ def _nombre(resp: Any, fallback: str) -> str:
 def _descargar(session: Any, url: str, nombre: str, log: list[str]) -> tuple[str, bytes] | None:
     try:
         r = session.get(url, headers=UA, timeout=60, stream=True)
+        if r.status_code == 403:
+            log.append(SOLO_NAVEGADOR)
+            return None
         if r.status_code != 200:
             log.append(f"No se pudo descargar {nombre} (HTTP {r.status_code}).")
             return None
@@ -51,7 +55,7 @@ def _descargar(session: Any, url: str, nombre: str, log: list[str]) -> tuple[str
                 return None
         ctype = r.headers.get("Content-Type", "")
         if "text/html" in ctype and b"captcha" in data[:20000].lower():
-            log.append("SECOP II pidió verificar que eres humano (captcha) al descargar; descarga los archivos a mano.")
+            log.append(SOLO_NAVEGADOR)
             return None
         return _nombre(r, nombre), data
     except Exception as exc:  # noqa: BLE001
@@ -59,40 +63,33 @@ def _descargar(session: Any, url: str, nombre: str, log: list[str]) -> tuple[str
         return None
 
 
-def _desde_dataset(session: Any, contrato: dict[str, Any], log: list[str]) -> list[tuple[str, str]]:
-    claves = [c for c in (contrato.get("proceso_de_compra"), contrato.get("id_contrato")) if c]
-    if not claves or not DATASET:
+def listar(contrato: dict[str, Any], abrir: Any = None) -> list[dict[str, Any]]:
+    """Archivos que la entidad publicó del contrato y de su proceso, según datos.gov.co. No abre ninguno.
+
+    El tipo sale del nombre del archivo, que muchas veces no dice qué es («DGRG 2662.pdf»): sirve para ordenar la
+    lista, no para afirmar que un documento falta.
+    """
+    claves = {"n_mero_de_contrato": contrato.get("id_contrato"), "proceso": contrato.get("proceso_de_compra")}
+    donde = " OR ".join(f"{k}={expediente._lit(v)}" for k, v in claves.items() if v)
+    if not donde or not DATASET:
         return []
-    enlaces: list[tuple[str, str]] = []
-    auth = None
-    if os.environ.get("SECOP_KEY_ID") and os.environ.get("SECOP_KEY_SECRET"):
-        auth = (os.environ["SECOP_KEY_ID"], os.environ["SECOP_KEY_SECRET"])
-    for clave in claves:
-        try:
-            r = session.get(f"https://www.datos.gov.co/resource/{DATASET}.json",
-                            params={"$q": clave, "$limit": 300}, auth=auth, timeout=40)
-        except Exception as exc:  # noqa: BLE001
-            log.append(f"No se pudo consultar el listado de archivos en datos.gov.co: {exc}")
-            return []
-        if r.status_code != 200:
-            log.append(f"El listado de archivos de datos.gov.co no respondió (HTTP {r.status_code}).")
-            return []
-        for row in r.json():
-            valores = [str(v) for v in row.values() if v is not None]
-            if not any(clave in v for v in valores):
-                continue
-            url = next((v.get("url") if isinstance(v, dict) else v for v in row.values()
-                        if (isinstance(v, dict) and str(v.get("url", "")).startswith("http"))
-                        or (isinstance(v, str) and v.startswith("http"))), None)
-            if not url:
-                continue
-            nombre = next((str(v) for k, v in row.items() if ("nombre" in k or "archivo" in k) and isinstance(v, str)
-                           and not v.startswith("http")), url.rsplit("=", 1)[-1])
-            enlaces.append((url, nombre))
-        if enlaces:
-            log.append(f"datos.gov.co: {len(enlaces)} archivo(s) listados para {clave}.")
-            break
-    return enlaces
+    filas = expediente._consulta(abrir or expediente._abrir_por_defecto, DATASET, where=donde, limit=1000)
+    out: dict[str, dict[str, Any]] = {}
+    for f in filas:
+        otro = f.get("n_mero_de_contrato")
+        if otro and otro != contrato.get("id_contrato"):
+            continue  # de otro contrato que salió del mismo proceso
+        enlace = f.get("url_descarga_documento")
+        enlace = enlace.get("url") if isinstance(enlace, dict) else enlace
+        if not str(enlace or "").startswith("https://community.secop.gov.co/"):
+            continue
+        nombre = " ".join(str(f.get("nombre_archivo") or f.get("descripci_n") or "Documento sin nombre").split())
+        tamano = str(f.get("tamanno_archivo") or "")
+        # La entidad suele subir el mismo archivo al proceso y al contrato: se muestra una vez.
+        out[f"{nombre.lower()} {tamano or f.get('id_documento')}"] = {
+            "nombre": nombre, "tipo": revision.clasificar(nombre, ""), "url": enlace, "fecha": str(f.get("fecha_carga") or "")[:10] or None,
+            "tamano": int(tamano) if tamano.isdigit() else None, "etapa": "contrato" if otro else "proceso"}
+    return sorted(out.values(), key=lambda d: d["fecha"] or "", reverse=True)
 
 
 def _desde_pagina(session: Any, contrato: dict[str, Any], log: list[str]) -> list[tuple[str, str]]:
@@ -106,6 +103,9 @@ def _desde_pagina(session: Any, contrato: dict[str, Any], log: list[str]) -> lis
         r = session.get(url, headers=UA, timeout=40)
     except Exception as exc:  # noqa: BLE001
         log.append(f"No se pudo abrir la página del proceso: {exc}")
+        return []
+    if r.status_code == 403:
+        log.append(SOLO_NAVEGADOR)
         return []
     if r.status_code != 200:
         log.append(f"La página del proceso respondió HTTP {r.status_code}.")
@@ -139,19 +139,26 @@ def buscar(contrato: dict[str, Any]) -> tuple[list[tuple[str, bytes]], list[str]
     except ImportError:
         return [], ["Falta la librería requests."]
     session = requests.Session()
-    enlaces = _desde_dataset(session, contrato, log) or _desde_pagina(session, contrato, log)
+    try:
+        enlaces = [(d["url"], d["nombre"]) for d in listar(contrato)]
+        if enlaces:
+            log.append(f"datos.gov.co: {len(enlaces)} archivo(s) publicados de este contrato.")
+    except Exception as exc:  # noqa: BLE001
+        log.append(f"No se pudo consultar el listado de archivos en datos.gov.co: {exc}")
+        enlaces = []
+    enlaces = enlaces or _desde_pagina(session, contrato, log)
     archivos: list[tuple[str, bytes]] = []
     for url, nombre in enlaces[:MAX_DOCS]:
         got = _descargar(session, url, nombre, log)
         if got:
             archivos.append(got)
-        elif any("captcha" in x for x in log):
-            break
+        elif SOLO_NAVEGADOR in log:
+            break  # insistir con los demás no serviría y le carga la página a SECOP II
     if len(enlaces) > MAX_DOCS:
         log.append(f"Se descargaron los primeros {MAX_DOCS} de {len(enlaces)} documentos (ajusta VIGIA_DOCS_MAX).")
-    if not archivos:
+    if not archivos and SOLO_NAVEGADOR not in log:
         log.append("No fue posible traer los documentos automáticamente. Ábrelos con el enlace «Ver proceso en SECOP II», "
                    "descárgalos y súbelos aquí.")
-    else:
+    elif archivos:
         log.append(f"Se descargaron {len(archivos)} documento(s) de SECOP II.")
     return archivos, log

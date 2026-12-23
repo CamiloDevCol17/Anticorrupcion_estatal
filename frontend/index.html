@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css?v=15" />
+<link rel="stylesheet" href="styles.css?v=16" />
 </head>
 <body>
 <a class="saltar" href="#contenido">Saltar al contenido</a>
@@ -350,6 +350,12 @@
         <header class="tarjeta__head"><h2>Contratistas con más contratos</h2></header>
         <div id="chart-proveedores"></div>
       </article>
+      <article class="tarjeta tarjeta--ancha" id="modelos" hidden>
+        <header class="tarjeta__head"><h2>Cuánto acierta lo que Vigía aprendió</h2></header>
+        <p>Algunas señales las encuentra un programa que aprendió de los contratos del país: qué se contrató, por cuánto, con qué modalidad y en qué fechas. No abre los documentos adjuntos. Cada vez que se actualiza lo examinamos con contratos más recientes, que no había visto. Si no aprueba, esa señal no se muestra.</p>
+        <div class="modelos" id="modelos-lista"></div>
+        <p class="nota">Ninguno decide si hay corrupción: eso no lo puede saber un programa. No miran el nombre, la cédula ni el género de nadie.</p>
+      </article>
     </div>
   </section>
 
@@ -407,6 +413,7 @@
         <h2>Qué es una alerta</h2>
         <p>Es algo que vale la pena preguntar: un precio fuera de lo normal, una adición muy grande, muchos contratos seguidos a la misma empresa.</p>
         <p><strong>No es una acusación.</strong> Muchas tienen una explicación válida o son errores al registrar los datos. Por eso el primer paso siempre es pedirle explicaciones a la entidad.</p>
+        <p>Algunas las encuentra un programa que aprendió de los contratos del país. <button type="button" class="link-btn" data-ir="estadisticas" data-hasta="modelos">Mira cuánto acierta</button></p>
       </article>
       <article class="tarjeta">
         <h2>Tu privacidad</h2>
@@ -448,15 +455,15 @@
 </div>
 <div class="globo" id="globo" role="status" hidden></div>
 
-<script src="publico.js?v=15"></script>
-<script src="cuenta.js?v=15"></script>
-<script src="contrato.js?v=15"></script>
-<script src="vistas.js?v=15"></script>
-<script src="apps.js?v=15"></script>
+<script src="publico.js?v=16"></script>
+<script src="cuenta.js?v=16"></script>
+<script src="contrato.js?v=16"></script>
+<script src="vistas.js?v=16"></script>
+<script src="apps.js?v=16"></script>
 <script>
   // Si el navegador sigue usando un archivo viejo (caché), se avisa en vez de quedarse «Cargando…».
   setTimeout(function () {
-    if (window.VIGIA_JS_VERSION !== "15") document.getElementById("version-banner").hidden = false;
+    if (window.VIGIA_JS_VERSION !== "16") document.getElementById("version-banner").hidden = false;
   }, 3000);
 </script>
 </body>

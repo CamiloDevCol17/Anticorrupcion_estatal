@@ -75,7 +75,8 @@ def _ejecutable() -> str | None:
 
 
 def _run(args: list[str], entrada: bytes | None = None, timeout: int = 180) -> subprocess.CompletedProcess:
-    extra: dict[str, Any] = {}
+    # Un hilo por página: Tesseract tarda lo mismo o menos, y no traba el computador cuando hay más cosas corriendo.
+    extra: dict[str, Any] = {"env": {**os.environ, "OMP_THREAD_LIMIT": "1"}}
     if sys.platform == "win32":
         extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # sin ventanas negras en Windows
     return subprocess.run(args, input=entrada, capture_output=True, timeout=timeout, check=False, **extra)
