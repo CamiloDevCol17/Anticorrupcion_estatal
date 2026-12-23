@@ -29,6 +29,8 @@ jobs:
       RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }} # opcional
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false # las librerías que se instalan no necesitan el permiso para escribir en el repositorio
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"

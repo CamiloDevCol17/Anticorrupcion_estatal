@@ -138,6 +138,8 @@ _SOCIETARIO = re.compile(r"\b(S\.? ?A\.? ?S?|LTDA|E\.? ?U|E\.? ?S\.? ?[EP]|S ?EN
                          r"CAJA|BANCO|SEGUROS|COLOMBIA|INSTITUTO|CENTRO|CLUB|IPS|EPS|LIGA|PARROQUIA|DIOCESIS|CLINICA|LABORATORIO)", re.I)
 _CEDULA = re.compile(r"\b(c\.\s?c\.?|cc|c[eé]dula(?:s)?(?!\s+catastral)(?:\s+de\s+(?:ciudadan[ií]a|extranjer[ií]a))?|documento\s+de\s+identidad|pasaporte)"
                      r"(\W{0,4}(?:n[uú]mero|nro|num|no|n)?[\s.:°º#-]{0,5})\d[\d.,' ]{4,14}\d", re.I)
+_CORREO = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+SOLO_CORREO = "Contratista sin nombre en SECOP II (solo puso un correo)"
 _DIEZ_DIGITOS = re.compile(r"(?<![\d.-])1[0-3]\d{8}(?![\d-])")  # las cédulas nuevas: 1.000.000.000 en adelante
 
 
@@ -155,6 +157,8 @@ def es_empresa(documento: str | None, tipo: str | None, nombre: str | None) -> b
 
 
 def limpiar_texto(texto: str | None, documento: str | None = None) -> str | None:
+    if texto and "@" in texto:
+        texto = _CORREO.sub("[correo oculto]", texto)
     if not texto or not any(c.isdigit() for c in texto):
         return texto
     if documento and len(documento) >= 6:
@@ -167,6 +171,10 @@ def limpiar_nombre(nombre: str | None, documento: str | None = None) -> str | No
     if not nombre:
         return nombre
     limpio = nombre.replace(documento, "") if documento and len(documento) >= 6 else nombre
+    if _CORREO.search(limpio):  # «Empresa SAS (cotizaciones en: ventas@empresa.example)»
+        limpio = _CORREO.sub("", re.sub(rf"\([^()]*?{_CORREO.pattern}[^()]*\)?", "", limpio))
+        if not re.search(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]{2}", limpio):
+            return SOLO_CORREO
     limpio = re.sub(r"\b\d{6,11}(?:-\d)?\b", "", limpio).strip(" -–.,/")
     return " ".join(limpio.split()) if re.search(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]{2}", limpio) else SIN_NOMBRE
 

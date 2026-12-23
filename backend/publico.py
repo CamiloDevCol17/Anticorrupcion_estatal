@@ -403,17 +403,18 @@ class Puerta:
             "permissions-policy": "geolocation=(), camera=(), microphone=()",
         }.items()]
 
-    def _inicio(self, id_contrato: str | None) -> Respuesta:
+    def _inicio(self, id_contrato: str | None) -> Respuesta | None:
         """La página, con el título y la imagen que muestran WhatsApp o Facebook cuando alguien comparte el enlace."""
         titulo, texto = "Vigía · Vigila en qué se gasta la plata pública", "Busca los contratos de tu municipio, entiende qué preocupa y mira a quién pedirle explicaciones."
         c = None
-        if id_contrato and re.fullmatch(CONTRATO, id_contrato):
+        if id_contrato:
             try:
                 with _conexion(self.ruta_bd) as conn:
                     c = conn.execute("SELECT nombre_entidad, valor_del_contrato, objeto_del_contrato FROM contratos WHERE id_contrato = ?", (id_contrato,)).fetchone()
             except sqlite3.Error:
                 c = None
-        if c:
+            if not c:
+                return None
             valor = f"{(c[1] or 0):,.0f}".replace(",", ".")
             titulo, texto = f"Contrato de {c[0]} por ${valor}", " ".join((c[2] or "").split())[:180]
         e = lambda t: html.escape(t, quote=True)  # noqa: E731
@@ -585,17 +586,23 @@ class Puerta:
             return await responder(_json(405, {"detail": "No disponible"}))
         if ruta in ("/", "/index.html"):
             contrato = dict(parse_qsl(scope["query_string"].decode("latin-1"))).get("contrato")
-            clave = f"pagina:{contrato or ''}"[:80]
-            r = self._en_memoria(clave)
-            if not r:
-                r = await asyncio.to_thread(self._inicio, contrato)
-                self._recordar(clave, r)
-            return await responder(r, "no-cache")
+            r = await self._portada(contrato) if contrato and re.fullmatch(CONTRATO, contrato) else None
+            return await responder(r or await self._portada(None), "no-cache")
         r = self.estaticos.get(ruta)
         if not r:
             return await responder(Respuesta(404, "text/plain; charset=utf-8", gzip.compress("Esta página no existe.".encode())))
         # Con ?v= el nombre cambia en cada versión: el navegador lo puede guardar para siempre.
         return await responder(r, "public, max-age=31536000, immutable" if b"v=" in scope["query_string"] else "public, max-age=3600")
+
+    async def _portada(self, contrato: str | None) -> Respuesta | None:
+        """Nada si ese contrato no existe: así pedir miles de números inventados no saca de la memoria las respuestas de los demás."""
+        clave = f"pagina:{contrato or ''}"
+        r = self._en_memoria(clave)
+        if not r:
+            r = await asyncio.to_thread(self._inicio, contrato)
+            if r:
+                self._recordar(clave, r)
+        return r
 
     async def _una_vez(self, clave: str, clase: str) -> Respuesta:
         """Si cien personas piden lo mismo a la vez, se calcula una sola."""
@@ -633,7 +640,7 @@ class Puerta:
             d = json.loads(cuerpo)
             metodo, pedido, interno = str(d.get("metodo") or "GET"), str(d.get("ruta") or ""), d.get("cuerpo")
             v = Visitante(d)
-        except (ValueError, AttributeError, TypeError, KeyError) as exc:
+        except (ValueError, AttributeError, TypeError, KeyError, RecursionError) as exc:
             return _json(400, {"detail": f"Solicitud no válida. {exc if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else ''}".strip()})
         ruta, _, consulta = pedido.partition("?")
         clase = next((c for m, p, c in PERMITIDAS if m == metodo and p.match(ruta)), None)

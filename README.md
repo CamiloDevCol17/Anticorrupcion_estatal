@@ -113,7 +113,7 @@ Buscar, denunciar y vigilar no necesita cuenta. El botón **Entrar**, arriba a l
 - **Crear usuarios.** Vigía genera una clave temporal y un mensaje listo para enviar. La persona debe cambiarla al entrar. También se puede cambiar el rol, dar una clave nueva, desactivar, cerrar sesiones o eliminar.
 - **Asignar.** Abre un contrato, una entidad, una empresa o un municipio y toca **Asignar a alguien**, o escribe el número del contrato en **Administración → Asignaciones**.
 - **Si olvidas la clave de administrador.** En Render, cambia `VIGIA_ADMIN_CLAVE` por otra. En tu computador, borra el archivo `backend/cuentas.db`: se borran también los demás usuarios.
-- **Seguridad.** Las claves se guardan con scrypt. Seis intentos fallidos bloquean esa conexión 15 minutos, y las sesiones terminan tras un día sin uso o una semana.
+- **Seguridad.** Las claves se guardan con scrypt. Seis intentos fallidos bloquean esa conexión 15 minutos, y las sesiones terminan tras un día sin uso o una semana. Una clave nueva debe tener al menos 10 caracteres y no ser una palabra con números al final. Si la que pusiste en Render es fácil de adivinar, la página te pide cambiarla al entrar. En «Actividad» queda registrado si alguien está probando claves.
 
 > **La base gratis de Render dura 30 días.** Ahí quedan los usuarios, las asignaciones y el conteo de visitas. Antes de esa fecha pásala a un plan pago en Render o pon en `VIGIA_CUENTAS_URL` la dirección de otra base PostgreSQL. Si se vence, la consulta de contratos sigue funcionando, pero el equipo no puede entrar. Render permite una sola base gratis por cuenta.
 
@@ -434,6 +434,7 @@ Crea un JSON y apunta a él con `VIGIA_RULES_CONFIG=/ruta/reglas.json`:
 | `VIGIA_PROCESOS` | `0` no descarga los procesos de licitación de los contratos nuevos al pulsar «Actualizar datos» | — |
 | `VIGIA_REGISTROS` | `0` no descarga los registros de sanciones (SIRI y multas) antes de analizar | — |
 | `VIGIA_REGISTROS_DIAS` | Días que dura la copia local de los registros de sanciones antes de volver a descargarla | `7` |
+| `VIGIA_HOSTS_LOCALES` | Nombres propios, separados por coma, con los que también se puede abrir Vigía en tu red (por ejemplo, `vigia.miempresa.co`). Los demás se rechazan, para que ningún sitio de internet se haga pasar por tu computador | `localhost`, las direcciones IP y los nombres `.local` |
 | `VIGIA_CORS_ORIGENES` | Sitios web que pueden consultar esta API, separados por coma. En tu computador, por defecto, ninguno: otra página abierta en el navegador no puede leer tus casos. En un servidor que define `PORT` (Render), por defecto, todos | — |
 | `VIGIA_HOSTS_LOCALES` | Direcciones adicionales que se tratan como tu propio computador, separadas por coma | — |
 | `VIGIA_PUBLICO` | `1` abre la versión de internet: solo lectura, sin guardar nada de quien la usa | — |
