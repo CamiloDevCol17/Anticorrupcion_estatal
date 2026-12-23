@@ -32,6 +32,7 @@ const IA = (() => {
   let instrucciones = null;
   let lectorPdf = null;
   let errorClave = "";
+  let enInicio = "";
 
   class Falla extends Error {
     constructor(tipo, mensaje, espera = 0) {
@@ -636,21 +637,23 @@ const IA = (() => {
 
   function pintarInicio() {
     const caja = document.getElementById("ia-inicio");
-    if (!caja) return;
     const publico = Publico.activo();
     const local = state.iaEstado && state.iaEstado.gratis;
-    if (!publico && !local) return;
+    if (!caja || (!publico && !local)) return null;
+    // El inicio se vuelve a cargar varias veces: si nada cambió no se toca, para no borrar la clave que alguien está pegando.
+    const poner = (html) => {
+      if (html !== enInicio) caja.innerHTML = enInicio = html;
+      return null;
+    };
     caja.hidden = false;
-    if (caja.contains(document.activeElement)) return; // alguien está escribiendo su clave
     const lista = publico ? Boolean(clave()) : local.disponible;
     if (lista) {
-      caja.innerHTML = `<div class="ia-lista"><p><strong>✓ La IA está conectada.</strong> Abre cualquier contrato y toca «${publico ? "Análisis con IA" : "Documentos"}» para que lo revise a fondo.</p>
-        ${publico ? `<button type="button" class="btn btn--small" data-ia-quitar>Quitar mi clave</button>` : ""}</div>`;
-      return;
+      return poner(`<div class="ia-lista"><p><strong>✓ La IA está conectada.</strong> Abre cualquier contrato y toca «${publico ? "Análisis con IA" : "Documentos"}» para que lo revise a fondo.</p>
+        ${publico ? `<button type="button" class="btn btn--small" data-ia-quitar>Quitar mi clave</button>` : ""}</div>`);
     }
-    caja.innerHTML = `<h2>Que la IA revise los contratos por ti</h2>
+    return poner(`<h2>Que la IA revise los contratos por ti</h2>
       <p>Pon tu clave gratis de Google Gemini. La IA estudia cada contrato, lee sus documentos, <strong>también los escaneados</strong>, y te muestra lo que no cuadra, con la cita y la página.</p>
-      ${publico ? formulario() : provHtml(local.proveedores.find((p) => p.id === "gemini"), state.iaEstado)}`;
+      ${publico ? formulario() : provHtml(local.proveedores.find((p) => p.id === "gemini"), state.iaEstado)}`);
   }
 
   const nivelHtml = (n, r) => `<p><span class="nivel nivel--${escapeHtml(n)}">${escapeHtml(NIVEL_LABEL[n] || n || "")}</span> <span class="nota">Gemini (${escapeHtml(r.modelo)}), ${fmtDate(r.fecha.slice(0, 10))}</span></p>`;
@@ -761,7 +764,6 @@ const IA = (() => {
     try {
       await conectar(campo.value, recordar.checked);
       campo.value = "";
-      document.activeElement.blur();
       avisar("Listo: la IA quedó conectada.");
       pintarInicio();
       document.querySelectorAll("#modal-body [data-ia-contrato]").forEach((c) => pintar(c.dataset.iaContrato));
