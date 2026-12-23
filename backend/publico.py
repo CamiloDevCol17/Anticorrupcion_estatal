@@ -52,6 +52,7 @@ PERMITIDAS: list[tuple[str, re.Pattern[str], str]] = [(m, re.compile(p + r"\Z"),
     ("GET", r"/api/stats/(summary|irregularidades|timeline|modalidades|top-entidades|top-proveedores)", "dato"),
     ("GET", r"/api/(contratos|casos|abiertos|buscar|departamentos|municipios|reglas|modelos)", "dato"),
     ("GET", r"/api/riesgo/(proveedores|entidades)", "dato"),
+    ("GET", r"/api/ia/instrucciones", "dato"),
     ("GET", rf"/api/contratos/{CONTRATO}/(alertas|ruta|comparar|denuncia)", "dato"),
     ("GET", rf"/api/casos/{CASO}", "dato"),
     ("GET", rf"/api/abiertos/{CONTRATO}", "dato"),
@@ -395,9 +396,10 @@ class Puerta:
         # Los únicos programas que el navegador puede ejecutar son los de Vigía: aunque un dato de SECOP trajera código, no corre.
         propios = " ".join("'sha256-" + __import__("base64").b64encode(hashlib.sha256(s.encode("utf-8")).digest()).decode() + "'"
                            for s in re.findall(r"<script>(.*?)</script>", self.pagina, re.S))
+        # La única conexión a otro sitio es la de Gemini: la hace el navegador con la clave de cada persona, que Vigía no recibe.
         self.cabeceras = [(k.encode(), v.encode()) for k, v in {
             "content-security-policy": f"default-src 'self'; script-src 'self' {propios}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                                       "font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+                                       "font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'; "
                                        "form-action 'self'; frame-ancestors 'none'",
             "strict-transport-security": "max-age=31536000", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
             "permissions-policy": "geolocation=(), camera=(), microphone=()",

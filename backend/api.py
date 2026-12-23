@@ -1136,6 +1136,12 @@ def ia_estado(request: Request) -> dict[str, Any]:
             "puede_guardar_claves": _es_local(request)}
 
 
+@app.get("/api/ia/instrucciones")
+def instrucciones_ia() -> dict[str, Any]:
+    """Versión de internet: con qué instrucciones analiza Gemini, que llama el navegador de cada persona con su propia clave."""
+    return revision_ia.para_navegador()
+
+
 class ClaveIn(BaseModel):
     proveedor: str
     clave: str = ""

@@ -601,3 +601,19 @@ tbody tr.is-clickable:hover { background: var(--ink-3); }
 .archivos h4 { margin: 16px 0 4px; }
 .archivos__lista { margin: 0 0 8px; padding-left: 20px; overflow-wrap: anywhere; }
 .archivos__lista li { margin-bottom: 6px; }
+
+/* Análisis con IA: la clave en el inicio y la pestaña del contrato */
+.ia-inicio { border-color: rgba(221,178,74,.45); }
+.ia-lista { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; justify-content: space-between; }
+.ia-lista p { margin: 0; }
+.clave-ia { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin: 14px 0 4px; }
+.clave-ia .campo { flex: 1 1 260px; }
+.clave-ia__recordar { flex-basis: 100%; display: flex; gap: 8px; align-items: center; min-height: 32px; cursor: pointer; }
+.clave-ia__recordar input { width: 20px; height: 20px; accent-color: var(--gold); }
+.clave-ia__msg { margin: 0; color: var(--gold-txt); }
+.clave-ia__msg:empty { display: none; }
+.ia-parte { margin-bottom: 26px; }
+.ia-parte ol > li { margin-bottom: 14px; }
+.ia-elegir { display: table; margin-top: 10px; cursor: pointer; position: relative; }
+.ia-elegir input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; font-size: 0; }
+.ia-elegir:focus-within { outline: 3px solid var(--gold-txt); outline-offset: 2px; }

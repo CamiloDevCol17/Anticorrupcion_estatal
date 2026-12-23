@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="styles.css?v=16" />
+<link rel="stylesheet" href="styles.css?v=17" />
 </head>
 <body>
 <a class="saltar" href="#contenido">Saltar al contenido</a>
@@ -81,6 +81,8 @@
         <button class="btn" type="submit">Ver cómo se contrata</button>
       </form>
     </div>
+
+    <div class="tarjeta ia-inicio" id="ia-inicio" hidden></div>
 
     <div class="accesos">
       <button type="button" class="acceso acceso--alerta" data-ir="contratos">
@@ -421,6 +423,7 @@
           <li>No necesitas cuenta, no hay publicidad y Vigía no guarda lo que buscas. Las cuentas son solo para el equipo que administra la página.</li>
           <li>Para saber cuánta gente la usa, tu navegador envía cada 45 segundos un número al azar que cambia cada día y la sección que tienes abierta. No dice quién eres.</li>
           <li>Lo que vigilas, tus radicados y tus datos para firmar quedan en este navegador. Se envían a Vigía solo para responderte o escribir tu carta, y no se guardan. Si borras los datos del navegador, se pierden.</li>
+          <li>Si pones tu clave de Gemini, se queda en este navegador y solo se envía a Google, junto con los datos del contrato y los archivos que elijas. Vigía no recibe la clave, los archivos ni el resultado.</li>
           <li>La empresa donde está alojada la página (Render) puede registrar datos técnicos de la conexión, como la dirección IP. Las letras de la página vienen de Google Fonts.</li>
           <li>Para que nadie las use mal, aquí no se muestran cédulas ni direcciones de personas.</li>
         </ul>
@@ -432,7 +435,7 @@
       </article>
       <article class="tarjeta tarjeta--ancha">
         <h2>La versión para tu computador hace más</h2>
-        <p>Lee los documentos de cada contrato, también los escaneados, revisa muchos contratos de una vez y busca en más años. Es gratis y nada sale de tu equipo. <a class="link" data-repo href="https://github.com/CamiloDevCol17/Anticorrupcion_estatal" target="_blank" rel="noopener">Cómo instalarla ↗</a></p>
+        <p>Revisa muchos contratos de una vez, busca en más años y agrega a las cartas y a la denuncia lo que encuentra en los documentos. Es gratis y puede leer los escaneos sin enviarlos a nadie. <a class="link" data-repo href="https://github.com/CamiloDevCol17/Anticorrupcion_estatal" target="_blank" rel="noopener">Cómo instalarla ↗</a></p>
       </article>
     </div>
   </section>
@@ -455,15 +458,16 @@
 </div>
 <div class="globo" id="globo" role="status" hidden></div>
 
-<script src="publico.js?v=16"></script>
-<script src="cuenta.js?v=16"></script>
-<script src="contrato.js?v=16"></script>
-<script src="vistas.js?v=16"></script>
-<script src="apps.js?v=16"></script>
+<script src="publico.js?v=17"></script>
+<script src="cuenta.js?v=17"></script>
+<script src="contrato.js?v=17"></script>
+<script src="gemini.js?v=17"></script>
+<script src="vistas.js?v=17"></script>
+<script src="apps.js?v=17"></script>
 <script>
   // Si el navegador sigue usando un archivo viejo (caché), se avisa en vez de quedarse «Cargando…».
   setTimeout(function () {
-    if (window.VIGIA_JS_VERSION !== "16") document.getElementById("version-banner").hidden = false;
+    if (window.VIGIA_JS_VERSION !== "17") document.getElementById("version-banner").hidden = false;
   }, 3000);
 </script>
 </body>
